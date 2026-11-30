@@ -458,16 +458,17 @@ function PlanRows({ items, disabled, pending, toggleError, onToggle, onEdit, onS
   }));
 }
 
-function PlanGroup({ label, items, compact, rowProps }) {
+function PlanGroup({ label, items, compact, rowProps, tone }) {
   const heading = h('span', { className: 'aecpt-plan-group-label' }, label, h('span', { className: 'aecpt-plan-count' }, items.length));
   const rows = items.length ? h(PlanRows, { items, ...rowProps }) : null;
-  return compact ? h('details', { className: 'aecpt-plan-group' }, h('summary', null, heading), rows)
-    : h('section', { className: 'aecpt-plan-group' }, h('h2', null, heading), rows);
+  const groupProps = { className: 'aecpt-plan-group', 'data-tone': tone || undefined };
+  return compact ? h('details', groupProps, h('summary', null, heading), rows)
+    : h('section', groupProps, h('h2', null, heading), rows);
 }
 
 const listGroups = [
-  ['overdue', '逾期'], ['today', '今天'], ['thisWeek', '本周其余日期'],
-  ['undated', '无日期'], ['future', '未来', true], ['completed', '已完成', true],
+  ['overdue', '逾期', false, 'danger'], ['today', '今天', false, 'brand'], ['thisWeek', '本周其余日期'],
+  ['undated', '无日期'], ['future', '未来', true], ['completed', '已完成', true, 'done'],
 ];
 
 export function PlanPanel({ api, active = true }) {
@@ -626,5 +627,5 @@ export function PlanPanel({ api, active = true }) {
         !dayItems.some(item => !item.done) && h('p', { className: 'aecpt-plan-muted' }, '当天没有待办。'),
         h(PlanRows, { items: dayItems.filter(item => !item.done), ...rowProps }),
         dayItems.some(item => item.done) && h(PlanGroup, { label: '当天已完成', items: dayItems.filter(item => item.done), compact: true, rowProps }))
-        : listGroups.map(([key, label, compact]) => h(PlanGroup, { key, label, items: groups[key], compact, rowProps }))));
+        : listGroups.map(([key, label, compact, tone]) => h(PlanGroup, { key, label, items: groups[key], compact, tone, rowProps }))));
 }

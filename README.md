@@ -16,7 +16,7 @@
 - **个人计划与选择性共享**：支持「清单」与「月历」双视图，可关联科研/毕设项目；默认完全私密，仅在你预览确认后向指定导师分享当前快照，后续编辑仍保持私密，可随时撤回共享。
 - **本机文献订阅**：支持期刊 RSS/Atom、arXiv 分类预设/自定义检索与研究博客；数据保存在本机 `~/.aecpt/dsh/`，不上传服务器。
 - **课题组公用论文库**：支持 DOI / arXiv 自动解析元数据、arXiv 自动下载或本地上传 PDF（≤50 MB）、投稿经导师审核后全组共享、全文关键词/标签检索、PDF 下载与多选导出 BibTeX。
-- **内置 Agent 工具（8 个）**：在 DSH 对话中可直接通过自然语言或自定义 Skill 调用工作台全部学生能力（见下方工具列表）。
+- **内置 Agent 工具（渐进式）**：对话中只注册一个 `aecpt` 工具，`action: "find"` 列出操作、`action: "call"` 执行；完整参数与流程由按需加载的 `aecpt` Skill 提供，不再一次性暴露八个工具。
 
 ---
 
@@ -53,7 +53,7 @@ npm run build
    - 首次使用的同学在浏览器用学号注册并点「确认接受邀请并继续授权」后会自动进入授权页；
    - 点击「允许授权」后，DSH 会**自动完成连接**（无需手动复制粘贴代码；密码不经过 DSH 或大模型，长期令牌与服务器地址保存在 DSH 凭据库中，下次重连无需再贴地址）。
 
-> 亦保留折叠式「手动粘贴一次性代码」兜底；也支持在 DSH 对话中将邀请链接交给 `aecpt_authorize` 工具或在插件配置中预设 `serverUrl`。
+> 亦保留折叠式「手动粘贴一次性代码」兜底；也支持在 DSH 对话中将邀请链接交给 `aecpt` 工具（`call` → `aecpt_authorize`）或在插件配置中预设 `serverUrl`。
 
 ---
 
@@ -74,9 +74,9 @@ npm run build
 
 ## 内置 Agent 工具一览
 
-学生可在 DSH 对话或自定义 Skill 中组合调用以下 8 个工具：
+学生只需调用一个 `aecpt` 工具：先用 `action: "find"` 列出操作，再用 `action: "call"` 传 `name` 与 `arguments` 执行。完整参数、调用顺序与约束内置于按需加载的 `aecpt` Skill——技能目录只显示一行摘要，不会把八个工具的 schema 一次性塞进上下文。
 
-| 工具名 | 作用 | 主要 actions / 说明 |
+| 操作名（`call` 的 `name`） | 作用 | 主要 actions / 说明 |
 | --- | --- | --- |
 | `aecpt_me` | 查询当前身份与上下文 | 返回 `id`、`username`、`full_name`、`student_number`、`is_student`、`current_period`（当前教学周）与可见 `projects` 列表 |
 | `aecpt_authorize` / `aecpt_authorize_complete` | 发起/完成 OAuth PKCE 浏览器授权 | 仅走浏览器授权码，不接触密码 |
@@ -96,7 +96,7 @@ npm run build
 
 ```text
 dsh-aecpt/
-├── index.js               # DSH Host 入口：/aecpt-api 代理、LLM 总结/提炼编排、8 个 Agent 工具
+├── index.js               # DSH Host 入口：/aecpt-api 代理、LLM 总结/提炼编排、1 个渐进式 Agent 工具 + 1 个 Skill
 ├── prompts.js             # AI 系统提示词与构建器（支持 ~/.aecpt/dsh/prompts.json 覆写）
 ├── binding.js             # OAuth 2.0 PKCE 授权、令牌换取与 DSH 凭据库读写
 ├── store.js               # 本机离线草稿库、summary_records 同步队列与缓存隔离（~/.aecpt/dsh/）

@@ -271,7 +271,7 @@ test('library proxy routes, submission relay and agent tool', async t => {
   }
 
   // Agent tool: search, mine, download, export and DOI-without-PDF guidance.
-  const tool = tools.get('aecpt_library');
+  const tool = tools.get('aecpt').operations.get('aecpt_library');
   assert.ok(tool);
   assert.match(tool.description, /supervisor approves/);
   assert.ok(!tool.parameters.properties.action.enum.includes('review'));

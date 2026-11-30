@@ -50,10 +50,14 @@ test('server URL is never hardcoded and maps cleanly from supervisor invitation 
 
   // Fresh unbound Host without config.serverUrl requires an invitation link or server URL
   let route
+  let capturedSkill
   const tools = new Map()
   const disposers = []
   await apply({
-    get(k) { return k === 'webServer' ? { register(r) { route = r; return () => {} } } : undefined },
+    get(k) {
+      if (k === 'skills') return { register(skill) { capturedSkill = skill; return () => {} } }
+      return k === 'webServer' ? { register(r) { route = r; return () => {} } } : undefined
+    },
     credentials: {
       async readRecord() { return null },
       async modifyRecord() {},
@@ -95,7 +99,7 @@ test('server URL is never hardcoded and maps cleanly from supervisor invitation 
   assert.ok(bareBody.authorize_url.startsWith('http://127.0.0.1:1/oauth/authorize/?'))
 
   // Agent tool aecpt_authorize also accepts a supervisor invitation link directly
-  const toolRes = await tools.get('aecpt_authorize').execute({ serverUrl: inviteLink }, {})
+  const toolRes = await tools.get('aecpt').operations.get('aecpt_authorize').execute({ serverUrl: inviteLink }, {})
   assert.equal(toolRes.server_url, 'http://127.0.0.1:1')
   assert.ok(toolRes.authorize_url.includes('/invitations/AbCdEfGhIjKlMnOpQrStUvWxYz01234567890123456/?oauth_next='))
 })
@@ -339,10 +343,14 @@ test('Host proxy forwards /meta/ and new/upgraded student tools (aecpt_me, aecpt
   ])
 
   let route
+  let capturedSkill
   const tools = new Map()
   const disposers = []
   await apply({
-    get(k) { return k === 'webServer' ? { register(r) { route = r; return () => {} } } : undefined },
+    get(k) {
+      if (k === 'skills') return { register(skill) { capturedSkill = skill; return () => {} } }
+      return k === 'webServer' ? { register(r) { route = r; return () => {} } } : undefined
+    },
     credentials: {
       async readRecord(k) { return records.get(k) },
       async modifyRecord(k, fn) { records.set(k, await fn(records.get(k))) },
@@ -366,14 +374,14 @@ test('Host proxy forwards /meta/ and new/upgraded student tools (aecpt_me, aecpt
   assert.equal(meta.limits.report_content_chars, 200000)
 
   // 2. Enriched aecpt_me returns student_number, current_period, and projects
-  const me = await tools.get('aecpt_me').execute({}, {})
+  const me = await tools.get('aecpt').operations.get('aecpt_me').execute({}, {})
   assert.equal(me.student_number, 'U2026001')
   assert.equal(me.current_period, '26FA13W')
   assert.equal(me.projects.length, 1)
   assert.equal(me.projects[0].name, '美学评分')
 
   // 3. New aecpt_plan tool: list, create, update, projects
-  const planTool = tools.get('aecpt_plan')
+  const planTool = tools.get('aecpt').operations.get('aecpt_plan')
   assert.ok(planTool)
   const openPlans = await planTool.execute({ action: 'list', done: 'open' }, {})
   assert.match(openPlans.text, /完成基线复现/)
@@ -389,12 +397,25 @@ test('Host proxy forwards /meta/ and new/upgraded student tools (aecpt_me, aecpt
   assert.match(projList.text, /美学评分/)
 
   // 4. Upgraded aecpt_report tool: periods, add_summary (auto period), summaries, and feedback removed
-  const reportTool = tools.get('aecpt_report')
+  const reportTool = tools.get('aecpt').operations.get('aecpt_report')
   assert.equal(reportTool.parameters.properties.action.enum.includes('feedback'), false)
   await assert.rejects(reportTool.execute({ action: 'feedback', id: 88, content: 'x' }, {}), /未知 action/)
 
-  // 5. All registered tools must emit standard JSON Schema Draft 2020-12 object parameters
-  assert.equal(tools.size, 8)
+  // 5. The dispatcher is the only registered tool; operations are validated through it.
+  assert.equal(tools.size, 1)
+  const dispatcher = tools.get('aecpt')
+  assert.equal(dispatcher.name, 'aecpt')
+  assert.equal(dispatcher.operations.size, 8)
+  const found = await dispatcher.execute({ action: 'find', query: 'report' }, {})
+  assert.deepEqual(found.operations.map(operation => operation.name), ['aecpt_report'])
+  const viaDispatcher = await dispatcher.execute({ action: 'call', name: 'aecpt_me', arguments: {} }, {})
+  assert.equal(viaDispatcher.student_number, 'U2026001')
+  await assert.rejects(dispatcher.execute({ action: 'call', name: 'aecpt_me', arguments: { nope: 1 } }, {}), /不接受参数 nope/)
+  assert.equal(capturedSkill?.name, 'aecpt')
+  assert.equal(capturedSkill?.source, 'runtime')
+  for (const name of dispatcher.operations.keys()) assert.match(capturedSkill.content, new RegExp(`### ${name}`))
+  assert.match(capturedSkill.content, /revision/)
+  assert.match(capturedSkill.content, /aecpt_authorize_complete/)
   const validTypes = new Set(['string', 'integer', 'number', 'boolean', 'array', 'object', 'null'])
   const checkSchema = (schema, path) => {
     assert.equal(typeof schema, 'object', `${path}: schema must be an object`)
@@ -418,7 +439,7 @@ test('Host proxy forwards /meta/ and new/upgraded student tools (aecpt_me, aecpt
     }
   }
   const allowedRootKeys = new Set(['type', 'properties', 'required', 'additionalProperties', 'description'])
-  for (const [name, tool] of tools) {
+  for (const [name, tool] of dispatcher.operations) {
     assert.equal(tool.parameters.type, 'object', `${name}: root parameters.type must be "object"`)
     assert.equal(tool.parameters.additionalProperties, false, `${name}: root additionalProperties must be false`)
     for (const key of Object.keys(tool.parameters)) {
@@ -426,10 +447,10 @@ test('Host proxy forwards /meta/ and new/upgraded student tools (aecpt_me, aecpt
     }
     checkSchema(tool.parameters, `${name}.parameters`)
   }
-  assert.equal('title' in tools.get('aecpt_library').parameters, false)
-  assert.equal(tools.get('aecpt_library').parameters.properties.title.type, 'string')
-  assert.equal('title' in tools.get('aecpt_plan').parameters, false)
-  assert.equal(tools.get('aecpt_plan').parameters.properties.title.type, 'string')
+  assert.equal('title' in dispatcher.operations.get('aecpt_library').parameters, false)
+  assert.equal(dispatcher.operations.get('aecpt_library').parameters.properties.title.type, 'string')
+  assert.equal('title' in dispatcher.operations.get('aecpt_plan').parameters, false)
+  assert.equal(dispatcher.operations.get('aecpt_plan').parameters.properties.title.type, 'string')
 
   const periods = await reportTool.execute({ action: 'periods' }, {})
   assert.equal(periods.periods.current.period, '26FA13W')

@@ -352,3 +352,153 @@
     flex-direction: column;
   }
 }
+
+/* ==========================================================================
+   AeCpt unified ledger (2026-11-28)
+   Achromatic ledger, seed 1770044467. Shares the workbench's neutral chrome,
+   inverted primary action and restrained brand-on-data colour budget.
+   ========================================================================== */
+
+.aecpt-plan {
+  --aecpt-ground: #f1f6f4;
+  --aecpt-surface: #ffffff;
+  --aecpt-surface-2: #edf2f0;
+  --aecpt-control: #c9d8d2;
+  --aecpt-ink: #14201d;
+  --aecpt-muted: #5b6b66;
+  --aecpt-border: #d9e6e1;
+  --aecpt-rule: #e9f1ee;
+  --aecpt-active: #edf2f0;
+  --aecpt-brand: #0f6b5e;
+  --aecpt-brand-soft: #e4f3ee;
+  --aecpt-primary: #14201d;
+  --aecpt-primary-ink: #ffffff;
+  gap: 12px;
+  color: var(--aecpt-ink);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+body[data-ds-dark-theme] .aecpt-plan {
+  --aecpt-ground: #0c1513;
+  --aecpt-surface: #13211d;
+  --aecpt-surface-2: #1b2c27;
+  --aecpt-control: #32473f;
+  --aecpt-ink: #e9f2ee;
+  --aecpt-muted: #a5b8b1;
+  --aecpt-border: #233a33;
+  --aecpt-rule: #1b2c27;
+  --aecpt-active: #1b2c27;
+  --aecpt-brand: #67dcc4;
+  --aecpt-brand-soft: #102620;
+  --aecpt-primary: #e9f2ee;
+  --aecpt-primary-ink: #0c1513;
+}
+
+.aecpt-plan :is(h2, h3) { color: var(--aecpt-ink); font-size: 16px; letter-spacing: 0; }
+.aecpt-plan :is(button, input, select, textarea) {
+  border-color: var(--aecpt-control);
+  border-radius: 6px;
+  color: var(--aecpt-ink);
+  font-size: 13px;
+}
+.aecpt-plan :is(input, select, textarea) { background: var(--aecpt-surface); }
+.aecpt-plan button { min-height: 32px; background: var(--aecpt-surface); }
+.aecpt-plan button:hover:not(:disabled) { background: var(--aecpt-active); color: var(--aecpt-ink); }
+.aecpt-plan button[aria-pressed='true'] {
+  border-color: var(--aecpt-control);
+  background: var(--aecpt-active);
+  color: var(--aecpt-ink);
+}
+.aecpt-plan button.aecpt-plan-primary {
+  border-color: var(--aecpt-primary);
+  background: var(--aecpt-primary);
+  color: var(--aecpt-primary-ink);
+}
+.aecpt-plan button.aecpt-plan-primary:hover:not(:disabled) {
+  border-color: var(--aecpt-primary);
+  background: var(--aecpt-primary);
+  color: var(--aecpt-primary-ink);
+  opacity: 0.88;
+}
+.aecpt-plan button.aecpt-plan-primary:disabled {
+  border-color: var(--aecpt-control);
+  background: var(--aecpt-surface-2);
+  color: var(--aecpt-muted);
+  opacity: 1;
+}
+.aecpt-plan button.aecpt-plan-text-button {
+  border-color: transparent;
+  background: transparent;
+  color: var(--aecpt-muted);
+}
+.aecpt-plan :is(button, input, select, textarea, summary):focus-visible {
+  outline-color: var(--aecpt-ink);
+}
+.aecpt-plan :is(input, select, textarea):focus { border-color: var(--aecpt-ink); box-shadow: none; }
+.aecpt-plan :is(input[type='checkbox'], input[type='radio']) { accent-color: var(--aecpt-ink); }
+
+:is(.aecpt-plan-form, .aecpt-plan-sharing, .aecpt-plan-calendar, .aecpt-plan-group, .aecpt-plan-day, .aecpt-plan-notice) {
+  padding: 12px 14px;
+  border-color: var(--aecpt-border);
+  border-radius: 8px;
+  background: var(--aecpt-surface);
+  box-shadow: none;
+}
+.aecpt-plan-share-preview { border-color: var(--aecpt-border); background: var(--aecpt-ground); }
+.aecpt-plan-shares > li,
+.aecpt-plan-row { border-top-color: var(--aecpt-rule); }
+.aecpt-plan-group-label { color: var(--aecpt-ink); font-weight: 600; }
+.aecpt-plan-group > summary .aecpt-plan-group-label { color: var(--aecpt-ink); }
+.aecpt-plan-group .aecpt-plan-count {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--aecpt-active);
+  color: var(--aecpt-muted);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 18px;
+}
+.aecpt-plan-group[data-tone='brand'] .aecpt-plan-group-label { color: var(--aecpt-brand); }
+.aecpt-plan-group[data-tone='brand'] .aecpt-plan-count { background: var(--aecpt-brand-soft); color: var(--aecpt-brand); }
+.aecpt-plan-group[data-tone='danger'] .aecpt-plan-group-label { color: #b3261e; }
+.aecpt-plan-group[data-tone='danger'] .aecpt-plan-count { background: #fdecea; color: #9c1d17; }
+.aecpt-plan-group[data-tone='done'] .aecpt-plan-group-label { color: #17603f; }
+.aecpt-plan-group[data-tone='done'] .aecpt-plan-count { background: #e4f5ec; color: #17603f; }
+body[data-ds-dark-theme] .aecpt-plan-group[data-tone='danger'] .aecpt-plan-group-label { color: #ff9a90; }
+body[data-ds-dark-theme] .aecpt-plan-group[data-tone='danger'] .aecpt-plan-count { background: #2c1917; color: #ff9a90; }
+body[data-ds-dark-theme] .aecpt-plan-group[data-tone='done'] .aecpt-plan-group-label { color: #7ad9a6; }
+body[data-ds-dark-theme] .aecpt-plan-group[data-tone='done'] .aecpt-plan-count { background: #16301f; color: #7ad9a6; }
+
+.aecpt-plan-row { margin-top: 0; padding: 9px 0; }
+.aecpt-plan-row:first-child { border-top: 0; }
+.aecpt-plan-row-title { font-size: 14px; font-weight: 500; }
+.aecpt-plan-row-notes { margin-top: 2px; color: var(--aecpt-muted); font-size: 13px; }
+.aecpt-plan-row-meta { margin-top: 2px; color: var(--aecpt-muted); font-size: 12px; }
+.aecpt-plan-row .aecpt-plan-actions { gap: 2px; }
+.aecpt-plan-row .aecpt-plan-actions button {
+  min-height: 28px;
+  padding: 3px 8px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--aecpt-muted);
+  font-size: 13px;
+}
+.aecpt-plan-row .aecpt-plan-actions button:hover:not(:disabled) { background: var(--aecpt-active); color: var(--aecpt-ink); }
+.aecpt-plan-fields label,
+.aecpt-plan-muted,
+.aecpt-plan-form-options { color: var(--aecpt-muted); font-size: 12px; }
+.aecpt-plan-count { color: var(--aecpt-muted); }
+.aecpt-plan-month th { color: var(--aecpt-muted); font-size: 12px; }
+.aecpt-plan-month button { border-color: var(--aecpt-control); }
+.aecpt-plan-month button[aria-current='date'] { border-color: var(--aecpt-ink); background: var(--aecpt-active); }
+.aecpt-plan-month button[aria-current='date'] > span:first-child { color: var(--aecpt-brand); text-decoration: none; }
+.aecpt-plan-day-count { background: var(--aecpt-active); color: var(--aecpt-muted); font-size: 12px; }
+.aecpt-plan-month button[aria-current='date'] .aecpt-plan-day-count { background: var(--aecpt-brand-soft); color: var(--aecpt-brand); }
+
+/* Coarse pointers keep the same visual radius with a 44px hit area. */
+@media (pointer: coarse) {
+  .aecpt-plan :is(button, input:not([type='checkbox']):not([type='radio']), select, textarea) {
+    min-height: 44px;
+  }
+}

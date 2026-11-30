@@ -141,7 +141,7 @@ test('subscribe, refresh, read and manage feeds through the proxy', async t => {
   assert.equal((await call('/feeds/cite', { sourceId: other.sourceId, key: other.key, period: '26FA13W' })).status, 404);
 
   // Agent tool lists both source ids and entries.
-  const feedsTool = tools.get('aecpt_feeds');
+  const feedsTool = tools.get('aecpt').operations.get('aecpt_feeds');
   assert.ok(feedsTool);
   assert.ok(!feedsTool.parameters.properties.action.enum.includes('cite'));
   const toolList = await feedsTool.execute({ action: 'list', unread: true }, {});

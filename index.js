@@ -11,6 +11,36 @@
  */
 
 export const name = 'dsh-aecpt'
+
+/** Validate dispatcher arguments against a registered operation's JSON Schema. */
+function assertOperationArguments(name, schema, args) {
+  if (!schema || schema.type !== 'object') return
+  if (typeof args !== 'object' || args === null || Array.isArray(args)) {
+    throw new Error(`${name} 的 arguments 必须是对象`)
+  }
+  const properties = schema.properties || {}
+  for (const key of schema.required || []) {
+    if (!(key in args)) throw new Error(`${name} 缺少参数 ${key}`)
+  }
+  if (schema.additionalProperties === false) {
+    for (const key of Object.keys(args)) {
+      if (!(key in properties)) throw new Error(`${name} 不接受参数 ${key}`)
+    }
+  }
+  for (const [key, value] of Object.entries(args)) {
+    const property = properties[key]
+    if (!property) continue
+    const type = property.type
+    const fail = () => { throw new Error(`${name}.${key} 应为 ${type}`) }
+    if (type === 'string' && typeof value !== 'string') fail()
+    if (type === 'integer' && !Number.isInteger(value)) fail()
+    if (type === 'number' && typeof value !== 'number') fail()
+    if (type === 'boolean' && typeof value !== 'boolean') fail()
+    if (type === 'array' && !Array.isArray(value)) fail()
+    if (type === 'object' && (typeof value !== 'object' || value === null || Array.isArray(value))) fail()
+  }
+}
+
 export const inject = ['tools', 'credentials']
 
 import { randomBytes, randomUUID } from 'node:crypto'
@@ -1136,7 +1166,10 @@ export async function apply(ctx, config) {
     }))
   }
 
-  ctx.tools.register({
+  const operations = new Map()
+  const defineOperation = tool => { operations.set(tool.name, tool) }
+
+  defineOperation({
     name: 'aecpt_authorize',
     description:
       'Start the browser OAuth PKCE authorization flow for the AeCpt workbench '
@@ -1181,7 +1214,7 @@ export async function apply(ctx, config) {
     },
   })
 
-  ctx.tools.register({
+  defineOperation({
     name: 'aecpt_authorize_complete',
     description:
       'Finish the browser authorization flow: exchange the one-time code from the workbench '
@@ -1238,7 +1271,7 @@ export async function apply(ctx, config) {
     },
   })
 
-  ctx.tools.register({
+  defineOperation({
     name: 'aecpt_logout',
     description: 'Remove the stored aecpt binding from this DSH installation and revoke its token. Local cached drafts stay on this device.',
     parameters: { type: 'object', additionalProperties: false, properties: {} },
@@ -1260,7 +1293,7 @@ export async function apply(ctx, config) {
     },
   })
 
-  ctx.tools.register({
+  defineOperation({
     name: 'aecpt_feeds',
     description:
       'Personal literature subscriptions kept on this device (journal RSS/Atom, arXiv categories, research blogs). '
@@ -1324,7 +1357,7 @@ export async function apply(ctx, config) {
       throw new Error(`未知 action：${action}`)
     },
   })
-  ctx.tools.register({
+  defineOperation({
     name: 'aecpt_library',
     description:
       'The research group\'s shared paper library on the AeCpt server (metadata + PDF). Actions: '
@@ -1461,7 +1494,7 @@ export async function apply(ctx, config) {
       throw new Error(`未知 action：${action}`)
     },
   })
-  ctx.tools.register({
+  defineOperation({
     name: 'aecpt_me',
     description: 'Return the bound AeCpt identity, current FNU teaching week, and visible projects.',
     parameters: { type: 'object', additionalProperties: false, properties: {} },
@@ -1523,7 +1556,7 @@ export async function apply(ctx, config) {
       }
     },
   })
-  ctx.tools.register({
+  defineOperation({
     name: 'aecpt_plan',
     description:
       'Manage personal study/research plans and list visible projects on the AeCpt server. '
@@ -1646,7 +1679,7 @@ export async function apply(ctx, config) {
       throw new Error(`未知 action：${action}`)
     },
   })
-  ctx.tools.register({
+  defineOperation({
     name: 'aecpt_report',
     description:
       'Student learning/research progress loop on the AeCpt server. Actions: '
@@ -1830,4 +1863,154 @@ export async function apply(ctx, config) {
       throw new Error(`未知 action：${action}`)
     },
   })
+
+  // One entry point keeps the initial tool list small. The full reference lives
+  // in the `aecpt` skill, so it is loaded only when a task actually needs it.
+  const firstLine = text => String(text || '').split(/\r?\n/)[0]
+  const summaries = new Map([
+    ['aecpt_authorize', '发起 AeCpt 浏览器授权（PKCE）'],
+    ['aecpt_authorize_complete', '用一次性代码完成授权'],
+    ['aecpt_logout', '断开本机绑定并吊销令牌'],
+    ['aecpt_me', '当前身份、教学周与可见项目'],
+    ['aecpt_report', '周报、教学周与进展片段'],
+    ['aecpt_plan', '个人计划与项目'],
+    ['aecpt_library', '组内论文库（检索/下载/导出/投稿）'],
+    ['aecpt_feeds', '本机文献订阅'],
+  ])
+  const summaryOf = operation => summaries.get(operation.name) || firstLine(operation.description)
+  const paramNames = schema => {
+    const required = new Set(schema?.required || [])
+    const parts = Object.entries(schema?.properties || {}).map(([key, property]) => {
+      const suffix = Array.isArray(property.enum) ? `(${property.enum.join('|')})` : ''
+      return `${key}${required.has(key) ? '*' : ''}:${property.type || 'any'}${suffix}`
+    })
+    return parts.length ? parts.join('，') : '无'
+  }
+  const reference = () => {
+    const intro = [
+      '# AeCpt 科研工作台',
+      '',
+      '学生端的科研工作台：每周进展（周报）、个人计划、组内共享论文库、文献订阅，以及账号连接。',
+      '',
+      '## 调用方式',
+      '',
+      '所有操作通过 `aecpt` 工具完成：先用 `action: "find"`（可选 `query`）列出操作，再用 `action: "call"` 传 `name` 与 `arguments` 执行。',
+      '',
+      '## 何时使用',
+      '',
+      '- 用户问「本周/这周的进展、周报、导师反馈」。',
+      '- 用户要新建、修改或提交周报，或把一段总结记入某个教学周。',
+      '- 用户问个人计划、组内论文库（检索/下载/导出/投稿）、文献订阅。',
+      '- 用户要连接、切换或断开 AeCpt 工作台。',
+      '',
+      '## 不要',
+      '',
+      '- 不要审核论文、发表导师反馈或管理学生：学生端没有这些操作。',
+      '- 不要编造服务器地址、教学周或论文元数据；先查 `aecpt_me`、`aecpt_report` 的 `periods` 或 `aecpt_library` 的 `search`。',
+      '- 不要把 API token 或邀请链接中的密钥写进回答或文件。',
+      '- 提交周报会锁定该周；修改草稿必须带当前 `revision`。',
+      '',
+      '## 操作',
+    ].join('\n')
+    const sections = [...operations.values()].map(operation => {
+      const schema = operation.parameters || {}
+      const required = new Set(schema.required || [])
+      const lines = Object.entries(schema.properties || {}).map(([key, property]) => {
+        const bits = [`${key}${required.has(key) ? '（必填）' : ''}: ${property.type || 'any'}`]
+        if (Array.isArray(property.enum)) bits.push(`取值 ${property.enum.join(' / ')}`)
+        if (property.description) bits.push(property.description)
+        return `- ${bits.join('；')}`
+      })
+      return `### ${operation.name}\n${summaryOf(operation)}\n\n${operation.description.split(/\r?\n/).join(' ')}\n${lines.length ? lines.join('\n') : '- 无参数'}`
+    })
+    const flows = [
+      '## 常见流程',
+      '',
+      '1. 连接：`aecpt_authorize` → 用户在浏览器授权 → `aecpt_authorize_complete`（若需要）。',
+      '2. 写周报：`aecpt_report` 的 `periods` → `list`/`detail` → `create` 或 `edit`（带 revision）→ `submit`。',
+      '3. 记入片段：`aecpt_report` 的 `add_summary`（period 默认本周）。',
+      '4. 论文库：`aecpt_library` 的 `search` → `get` → `download`/`export`；投稿用 `submit`（DOI 需 pdfPath，arXiv 可自动下载）。',
+      '5. 文献订阅：`aecpt_feeds` 的 `list` → `add`/`remove`/`refresh`。',
+    ].join('\n')
+    return [intro, ...sections, flows].join('\n\n')
+  }
+
+  const dispatcher = {
+    name: 'aecpt',
+    description:
+      'AeCpt student research workbench. One entry point for weekly progress reports, plans, '
+      + 'the group paper library, literature feeds, and account connection. Use action "find" '
+      + 'to list operations and their arguments, or action "call" with a name and '
+      + 'arguments to run one. Load the "aecpt" skill for the workflow and the full parameter reference.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['action'],
+      properties: {
+        action: { type: 'string', enum: ['find', 'call'], description: 'find lists operations; call runs one.' },
+        query: { type: 'string', description: 'find: filter operations by keyword.' },
+        name: { type: 'string', description: 'call: operation name returned by find (aecpt_report, aecpt_plan, aecpt_library, aecpt_feeds, aecpt_me, aecpt_authorize, aecpt_authorize_complete, aecpt_logout).' },
+        arguments: { type: 'object', additionalProperties: true, description: 'call: arguments for the operation; see the aecpt skill or find.' },
+      },
+    },
+    output: {
+      schema: { type: 'object', additionalProperties: true },
+      render: (args, value) => {
+        if (args.action === 'find') {
+          const list = Array.isArray(value?.operations) ? value.operations : []
+          if (!list.length) return [{ type: 'text', text: '没有匹配的操作。' }]
+          const text = list.map(operation => `- ${operation.name}：${firstLine(operation.summary)}\n  参数：${paramNames(operation.parameters)}`).join('\n')
+          return [{ type: 'text', text: `${text}\n\n加载 aecpt 技能可查看完整参数与流程。` }]
+        }
+        const operation = operations.get(args.name)
+        try {
+          if (operation?.output?.render) return operation.output.render(args.arguments || {}, value)
+        } catch { /* fall through to JSON */ }
+        return [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }]
+      },
+    },
+    async execute(args, exec) {
+      if (args.action === 'find') {
+        const query = String(args.query || '').toLowerCase()
+        const list = [...operations.values()]
+          .filter(operation => !query || `${operation.name} ${operation.description}`.toLowerCase().includes(query))
+          .map(operation => ({
+            name: operation.name,
+            summary: summaryOf(operation),
+            parameters: operation.parameters,
+          }))
+        return { operations: list }
+      }
+      if (args.action !== 'call') throw new Error(`未知 action：${args.action}`)
+      const operation = operations.get(args.name)
+      if (!operation) {
+        throw new Error(`未知操作 ${args.name}。可用：${[...operations.keys()].join(', ')}`)
+      }
+      const operationArgs = args.arguments && typeof args.arguments === 'object' && !Array.isArray(args.arguments)
+        ? args.arguments : {}
+      assertOperationArguments(operation.name, operation.parameters, operationArgs)
+      return operation.execute(operationArgs, exec)
+    },
+  }
+  // Test and inspection affordance: the operation registry behind `call`.
+  // Non-enumerable so the registry only sees the tool definition fields.
+  Object.defineProperty(dispatcher, 'operations', { value: operations, enumerable: false })
+  ctx.tools.register(dispatcher)
+
+  const skill = {
+    name: 'aecpt',
+    description: 'AeCpt 学生科研工作台：周进展、个人计划、组内论文库、文献订阅与账号连接。',
+    whenToUse: '当用户提到 AeCpt、科研工作台、本周/周报/进展、个人计划、组内论文库、文献订阅，或要连接/断开工作台时。',
+    source: 'runtime',
+    invocation: { modelInvocable: true, userInvocable: true },
+    content: reference(),
+  }
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['skills'], skillCtx => {
+      skillCtx.effect(() => skillCtx.skills.register(skill))
+    })
+  } else {
+    const skills = ctx.get('skills')
+    if (skills) ctx.effect(() => skills.register(skill))
+  }
 }

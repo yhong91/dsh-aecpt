@@ -152,7 +152,7 @@ test('weekly fragments collect without cluttering content, sync on draft, compil
       return undefined;
     },
     effect(fn) { disposers.push(fn()); },
-    tools: { register(tool) { if (tool.name === 'aecpt_report') reportTool = tool; } },
+    tools: { register(tool) { if (tool.name === 'aecpt') reportTool = tool.operations.get('aecpt_report'); } },
   }, {});
   t.after(() => { for (const dispose of disposers) dispose?.(); });
   const proxy = await listen(route.handler);

@@ -34,4 +34,4 @@ AeCpt 科研工作台将 DeepSeek Harness (DSH) 连接到课题组自托管的 A
 
 ## Agent 工具
 
-内置 `aecpt_authorize`、`aecpt_authorize_complete`、`aecpt_logout`、`aecpt_me`、`aecpt_report`、`aecpt_plan`、`aecpt_feeds` 与 `aecpt_library` 八个工具，供对话与自定义 Skill 直接调用工作台能力。面向二次开发的服务端接口说明见 `docs/SERVER_API.md`。
+内置一个 `aecpt` 工具作为统一入口：`action: "find"` 列出可用操作，`action: "call"` 传 `name` 与 `arguments` 执行。工作流、参数说明与约束内置在 `aecpt` Skill 中，由模型按需加载；技能目录只显示一行摘要，因此初始上下文不再包含八个工具的完整 schema。可调用的操作沿用 `aecpt_authorize`、`aecpt_authorize_complete`、`aecpt_logout`、`aecpt_me`、`aecpt_report`、`aecpt_plan`、`aecpt_feeds` 与 `aecpt_library` 八个名字。面向二次开发的服务端接口说明见 `docs/SERVER_API.md`。

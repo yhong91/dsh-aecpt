@@ -792,7 +792,12 @@ function Panel(props) {
           h('div', null,
             h('h1', { className: 'aecpt-wb-title' }, h(AeCptIcon, { size: 19 }), h('span', null, 'AeCpt 科研工作台')),
             h('p', { className: 'aecpt-wb-sub' }, '尚未连接工作台服务器'))),
-        h('div', { className: 'aecpt-wb-card aecpt-wb-stack' },
+        h('div', { className: 'aecpt-wb-card aecpt-wb-stack aecpt-wb-connect' },
+          h('div', { className: 'aecpt-wb-connect-head' },
+            h('span', { className: 'aecpt-wb-connect-mark' }, h(AeCptIcon, { size: 30 })),
+            h('div', null,
+              h('strong', null, cached ? '重新连接课题组工作台' : '连接课题组工作台'),
+              h('p', { className: 'aecpt-wb-muted' }, '粘贴导师发来的邀请链接，浏览器授权后自动返回，不会经过密码。'))),
           h('div', null,
             h('button', { type: 'button', className: 'aecpt-wb-btn', onClick: () => setGuide(true) }, cached ? '重新连接' : '连接工作台')),
           status.serverUrl
