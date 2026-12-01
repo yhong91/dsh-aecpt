@@ -21,7 +21,7 @@
     "workbench"
   ],
   "engines": {
-    "dsh": "^0.2.3-alpha.2"
+    "dsh": "^0.2.2-rc.5 || ^0.2.3-alpha.2"
   },
   "exports": {
     ".": "./index.js",
