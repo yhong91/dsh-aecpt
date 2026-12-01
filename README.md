@@ -68,7 +68,7 @@ npm run build
 }
 ```
 
-保存后**立即生效**（每次总结/提炼时动态读取，单条上限 16,000 字；若文件不存在或 JSON 格式有误会自动安全回退到内置提示词）。内置完整提示词见 [prompts.js](./prompts.js)。
+保存后**立即生效**（每次总结/提炼时动态读取，单条上限 16,000 字；若文件不存在或 JSON 格式有误会自动安全回退到内置提示词）。内置完整提示词见 [prompts.js](./src/host/prompts.js)。
 
 ---
 
@@ -96,34 +96,39 @@ npm run build
 
 ```text
 dsh-aecpt/
-├── index.js               # DSH Host 入口：/aecpt-api 代理、LLM 总结/提炼编排、1 个渐进式 Agent 工具 + 1 个 Skill
-├── prompts.js             # AI 系统提示词与构建器（支持 ~/.aecpt/dsh/prompts.json 覆写）
-├── binding.js             # OAuth 2.0 PKCE 授权、令牌换取与 DSH 凭据库读写
-├── store.js               # 本机离线草稿库、summary_records 同步队列与缓存隔离（~/.aecpt/dsh/）
-├── diff3.js               # 离线草稿冲突三路合并算法
-├── feeds.js               # 零依赖 RSS/Atom/arXiv 抓取与 SSRF 公网主机校验
-├── library.js             # DOI/arXiv 元数据解析、multipart PDF 上传与流式下载
-├── client.js              # 前端主入口：工作台壳、科研进展主从视图、弹窗与侧栏/顶栏图标
-├── session-popover.js     # 对话右上角「进展总结」浮层（前序片段勾选 + 立即提取）
-├── overview-panel.js      # 「概览」首页卡片与 7 天计划日历条
-├── report-fragments.js    # 「本周汇总」碎片列表、手动补记与一键提炼控件
-├── report-markdown.js     # 安全 Markdown + KaTeX 渲染器（配 report-math.js 公式处理）
-├── report-markdown.css    # Markdown 渲染样式
-├── plan-panel.js          # 「计划」清单 / 月历视图与导师分享抽屉
-├── feeds-panel.js         # 「文献订阅」界面
-├── library-panel.js       # 「论文库」公用库 / 我的投稿 / 提交论文三视图
-├── workbench.css          # 工作台主样式（全量使用 DSH 主题 CSS 变量，零硬编码色值）
-├── plan-panel.css         # 计划视图样式（与 workbench.css 共用统一设计令牌）
-├── build-client.js        # esbuild 浏览器端打包脚本（产物输出至 dist/client.js）
-├── cordis.patch.yml       # DSH 插件 bundle 补丁声明
-├── icon.svg               # 插件图标（几何双环 + 中心火花标记）
-├── locale/                # 插件元信息多语言（zh/en，详情页标题与描述）
-├── licenses/              # 第三方依赖许可声明源文件
-├── tests/                 # Node 原生单元测试（npm test，44 项）
-├── .github/workflows/     # CI 与 npm 自动发布工作流
+├── src/
+│   ├── host/                  # DSH Host 侧（Node 运行时）
+│   │   ├── index.js           # Host 入口：/aecpt-api 代理、LLM 总结/提炼编排、1 个渐进式 Agent 工具 + 1 个 Skill
+│   │   ├── prompts.js         # AI 系统提示词与构建器（支持 ~/.aecpt/dsh/prompts.json 覆写）
+│   │   ├── binding.js         # OAuth 2.0 PKCE 授权、令牌换取与 DSH 凭据库读写
+│   │   ├── store.js           # 本机离线草稿库、summary_records 同步队列与缓存隔离（~/.aecpt/dsh/）
+│   │   ├── diff3.js           # 离线草稿冲突三路合并算法
+│   │   ├── feeds.js           # 零依赖 RSS/Atom/arXiv 抓取与 SSRF 公网主机校验
+│   │   └── library.js         # DOI/arXiv 元数据解析、multipart PDF 上传与流式下载
+│   └── client/                # 浏览器侧（esbuild 打包为 dist/client.js）
+│       ├── client.js          # 前端主入口：工作台壳、科研进展主从视图、弹窗与侧栏/顶栏图标
+│       ├── session-popover.js # 对话右上角「进展总结」浮层（前序片段勾选 + 立即提取）
+│       ├── overview-panel.js  # 「概览」首页卡片与 7 天计划日历条
+│       ├── report-fragments.js# 「本周汇总」碎片列表、手动补记与一键提炼控件
+│       ├── report-markdown.js # 安全 Markdown + KaTeX 渲染器
+│       ├── report-math.js     # 公式预处理（配 report-markdown.js）
+│       ├── plan-panel.js      # 「计划」清单 / 月历视图与导师分享抽屉
+│       ├── feeds-panel.js     # 「文献订阅」界面
+│       ├── library-panel.js   # 「论文库」公用库 / 我的投稿 / 提交论文三视图
+│       ├── workbench.css      # 工作台主样式（全量使用 DSH 主题 CSS 变量，零硬编码色值）
+│       ├── plan-panel.css     # 计划视图样式（与 workbench.css 共用统一设计令牌）
+│       └── report-markdown.css# Markdown 渲染样式
+├── scripts/
+│   └── build-client.js        # esbuild 浏览器端打包脚本（产物输出至 dist/client.js）
+├── cordis.patch.yml           # DSH 插件 bundle 补丁声明
+├── icon.svg                   # 插件图标（几何双环 + 中心火花标记）
+├── locale/                    # 插件元信息多语言（zh/en，详情页标题与描述）
+├── licenses/                  # 第三方依赖许可声明源文件
+├── tests/                     # Node 原生单元测试（npm test，44 项）
+├── .github/workflows/         # CI 与 npm 自动发布工作流
 └── docs/
-    ├── DETAIL.md          # DSH 插件详情页说明
-    └── SERVER_API.md      # 学生可用服务端 API 与 Host 代理接口手册
+    ├── DETAIL.md              # DSH 插件详情页说明
+    └── SERVER_API.md          # 学生可用服务端 API 与 Host 代理接口手册
 ```
 
 ### 本地开发与验证流程
@@ -142,7 +147,7 @@ npm pack --dry-run
 ### 客制化约定建议
 
 1. **样式跟随 DSH 明暗主题**：所有 CSS 颜色请使用 DSH 主题变量（如 `--dsw-alias-bg-base`、`--dsw-alias-bg-layer-1`、`--dsw-alias-bg-module-platform`、`--dsw-alias-border-l2`、`--dsw-alias-label-primary`、`--dsw-alias-label-secondary`、`--dsw-alias-link`），不要写死 `#hex` 或 `rgb()`，避免浅色/深色主题切换时对比度失效。
-2. **令牌永不进入浏览器端**：所有带 `Bearer` 令牌的上游请求都应留在 Host（`index.js`）代理，前端通过同源 `/aecpt-api/*` 访问。
+2. **令牌永不进入浏览器端**：所有带 `Bearer` 令牌的上游请求都应留在 Host（`src/host/index.js`）代理，前端通过同源 `/aecpt-api/*` 访问。
 3. **本机数据位置**：缓存与配置保存在 `~/.aecpt/dsh/`（按 `server_instance + userId` 隔离），Agent 下载的论文 PDF 保存在 `~/.aecpt/library/`，目录权限为当前用户私有（`0700` / `0600`）。
 
 ---

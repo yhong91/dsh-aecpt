@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import {
   syncNow, loadStore, saveStore, createDraft, editDraft,
   resolveConflict, exportMarkdown, listPayloads,
-} from '../store.js';
+} from '../src/host/store.js';
 
 let server;
 let base;

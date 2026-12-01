@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import Markdown from 'react-markdown';
-import { reportMath } from '../report-math.js';
+import { reportMath } from '../src/client/report-math.js';
 
 function render(source) {
   return renderToStaticMarkup(createElement(Markdown, { ...reportMath, skipHtml: true, children: source }));

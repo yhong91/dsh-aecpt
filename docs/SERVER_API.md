@@ -106,7 +106,7 @@
 
 ## 3. DSH Host 本地代理路由（`/aecpt-api/*`）
 
-前端面板（`client.js` 及各 `*-panel.js`）通过同源 `/aecpt-api/*` 与 Host 通信，携带请求头 `X-AeCpt-Client: 1` 及（已连接时的）`X-AeCpt-Binding: <bindingId>`：
+前端面板（`src/client/client.js` 及各面板模块）通过同源 `/aecpt-api/*` 与 Host 通信，携带请求头 `X-AeCpt-Client: 1` 及（已连接时的）`X-AeCpt-Binding: <bindingId>`：
 
 - **连接与授权**：`GET /status`、`GET /connection/`、`POST /authorize/start`、`POST /authorize/poll`、`POST /authorize/complete`、`POST /authorize/confirm`、`POST /disconnect`
 - **AI 总结与周报提炼**：`GET /summary-models`、`POST /summary-model`、`GET /summarize/context?sessionId=...`、`POST /summarize`、`POST /reports/summaries/`、`DELETE /reports/:id/summaries/:recordId/`、`POST /reports/:id/compile/`、`POST /reports/:id/undo-compile/`

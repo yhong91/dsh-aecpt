@@ -31,14 +31,9 @@ jobs:
 
       - name: Syntax check
         run: |
-          node --check index.js
-          node --check binding.js
-          node --check prompts.js
-          node --check feeds.js
-          node --check library.js
-          node --check store.js
-          node --check diff3.js
-          node --check build-client.js
+          for f in src/host/*.js src/client/*.js scripts/*.js; do
+            node --check "$f"
+          done
 
       - name: Build client bundle
         run: npm run build

@@ -11,14 +11,14 @@ mkdirSync(tmp, { recursive: true })
 const testHome = mkdtempSync(join(tmp, 'open-client-'))
 const mockHome = mock.method(os, 'homedir', () => testHome)
 syncBuiltinESMExports()
-const { apply } = await import('../index.js')
-const { DEFAULT_SERVER_URL, parseServerInput, resolveServerBase } = await import('../binding.js')
+const { apply } = await import('../src/host/index.js')
+const { DEFAULT_SERVER_URL, parseServerInput, resolveServerBase } = await import('../src/host/binding.js')
 const {
   FRAGMENT_SYSTEM_PROMPT,
   COMPILE_SYSTEM_PROMPT,
   loadCustomPrompts,
   buildCompilePrompt,
-} = await import('../prompts.js')
+} = await import('../src/host/prompts.js')
 mockHome.mock.restore()
 syncBuiltinESMExports()
 

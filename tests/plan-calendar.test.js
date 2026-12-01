@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { groupPlanItems, localDateKey, planMonthWeeks, shiftPlanMonth } from '../plan-panel.js';
+import { groupPlanItems, localDateKey, planMonthWeeks, shiftPlanMonth } from '../src/client/plan-panel.js';
 
 test('calendar stays on the local date and uses Monday-first weeks', () => {
   assert.equal(localDateKey(new Date(2026, 10, 1, 0, 1)), '2026-11-01');

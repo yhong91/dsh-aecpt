@@ -11,8 +11,8 @@ mkdirSync(tmp, { recursive: true });
 const testHome = mkdtempSync(join(tmp, 'summary-proxy-'));
 const mockHome = mock.method(os, 'homedir', () => testHome);
 syncBuiltinESMExports();
-const { apply } = await import('../index.js');
-const { loadStore } = await import('../store.js');
+const { apply } = await import('../src/host/index.js');
+const { loadStore } = await import('../src/host/store.js');
 mockHome.mock.restore();
 syncBuiltinESMExports();
 

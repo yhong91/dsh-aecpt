@@ -11,7 +11,7 @@ mkdirSync(tmp, { recursive: true });
 const testHome = mkdtempSync(join(tmp, 'account-switch-'));
 const mockHome = mock.method(os, 'homedir', () => testHome);
 syncBuiltinESMExports();
-const { apply } = await import('../index.js');
+const { apply } = await import('../src/host/index.js');
 mockHome.mock.restore();
 syncBuiltinESMExports();
 

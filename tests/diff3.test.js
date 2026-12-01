@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { diff3 } from '../diff3.js';
+import { diff3 } from '../src/host/diff3.js';
 
 const BASE = 'line1\nline2\nline3\nline4';
 
