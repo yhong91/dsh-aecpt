@@ -1,6 +1,6 @@
 # dsh-aecpt — AeCpt 学生科研工作台（DSH 插件）
 
-> Student research workbench plugin for [DeepSeek Harness (DSH)](https://github.com/deepseek-ai), connecting students to a self-hosted **AeCpt** (Aesthetic Computing) research group server. Licensed under **MIT**.
+> Student research workbench plugin for [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness), connecting students to a self-hosted **AeCpt** (Aesthetic Computing) research group server. Licensed under **MIT**.
 
 `dsh-aecpt` 为课题组学生提供运行在 DSH 桌面端内的完整科研协作工作台，同时将所有学生可用能力暴露为本地代理与 Agent 工具，欢迎学生在本仓库基础上按个人研究习惯进行界面美化、提示词定制与工作流扩展。
 
@@ -107,13 +107,20 @@ dsh-aecpt/
 ├── session-popover.js     # 对话右上角「进展总结」浮层（前序片段勾选 + 立即提取）
 ├── overview-panel.js      # 「概览」首页卡片与 7 天计划日历条
 ├── report-fragments.js    # 「本周汇总」碎片列表、手动补记与一键提炼控件
-├── report-markdown.js     # 安全 Markdown + KaTeX 渲染器（配 report-math.js）
+├── report-markdown.js     # 安全 Markdown + KaTeX 渲染器（配 report-math.js 公式处理）
+├── report-markdown.css    # Markdown 渲染样式
 ├── plan-panel.js          # 「计划」清单 / 月历视图与导师分享抽屉
 ├── feeds-panel.js         # 「文献订阅」界面
 ├── library-panel.js       # 「论文库」公用库 / 我的投稿 / 提交论文三视图
 ├── workbench.css          # 工作台主样式（全量使用 DSH 主题 CSS 变量，零硬编码色值）
+├── plan-panel.css         # 计划视图样式（与 workbench.css 共用统一设计令牌）
 ├── build-client.js        # esbuild 浏览器端打包脚本（产物输出至 dist/client.js）
-├── tests/                 # Node 原生单元测试（npm test）
+├── cordis.patch.yml       # DSH 插件 bundle 补丁声明
+├── icon.svg               # 插件图标（几何双环 + 中心火花标记）
+├── locale/                # 插件元信息多语言（zh/en，详情页标题与描述）
+├── licenses/              # 第三方依赖许可声明源文件
+├── tests/                 # Node 原生单元测试（npm test，44 项）
+├── .github/workflows/     # CI 与 npm 自动发布工作流
 └── docs/
     ├── DETAIL.md          # DSH 插件详情页说明
     └── SERVER_API.md      # 学生可用服务端 API 与 Host 代理接口手册
@@ -148,8 +155,10 @@ npm pack --dry-run
 
 ### 首次配置（二选一）
 
+> 本仓库已完成方式 A 配置（OIDC Trusted Publishing，无长期 `NPM_TOKEN`），以下步骤仅供 Fork 或新建包时参考。
+
 - **方式 A（推荐，无长期密钥）：npm Trusted Publishing (OIDC)**
-  1. 首次发版（`0.1.0`）先用本机 `npm login && npm publish` 或下述 `NPM_TOKEN` 创建 npm 包页面（npmjs.org 需先存在包页才能配置 Trusted Publisher）；
+  1. 首次发版先用本机 `npm login && npm publish` 或下述 `NPM_TOKEN` 创建 npm 包页面（npmjs.org 需先存在包页才能配置 Trusted Publisher）；
   2. 打开 `https://www.npmjs.com/package/dsh-aecpt/access`（或包页面 **Settings** 标签）→ **Trusted Publishers** → 添加 GitHub Actions（Owner 填 `yhong91`、Repository 填 `dsh-aecpt`、Workflow Filename 填 `publish-npm.yml`）；
   3. 之后删除 `NPM_TOKEN` Secret 即可实现零长期密钥自动发布。
 - **方式 B（首次发版立即可用）：配置 `NPM_TOKEN` Secret**
@@ -161,11 +170,7 @@ npm pack --dry-run
 ### 日常发版命令
 
 ```bash
-# 首次发布当前 0.1.0：
-git tag v0.1.0
-git push origin main --follow-tags
-
-# 后续迭代发布（自动改 package.json 并打 vX.Y.Z 标签）：
+# 自动改 package.json、提交并打 vX.Y.Z 标签：
 npm version patch   # 或 minor / major
 git push origin main --follow-tags
 ```

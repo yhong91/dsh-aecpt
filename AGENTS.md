@@ -12,8 +12,9 @@ Use a branch in this repository for a focused change. Run `npm ci`,
 `npm test`, and `npm run build` before proposing a pull request. Describe
 which student workflow changed and how it was verified. Use only
 fictional accounts, fixtures, and screenshots. The server and supervisor
-bundle have separate review scopes. Repository hosting and access must
-be chosen before contributors can open remote pull requests.
+bundle have separate review scopes. The repository is public at
+`https://github.com/yhong91/dsh-aecpt` with issues and pull requests
+enabled.
 
 ## Status
 
@@ -27,7 +28,7 @@ UI refresh (2026-11-27, released in v0.2.0): Re-themed the whole workbench throu
 
 Progressive tool loading (2026-11-28, released in v0.2.0): Replaced the eight registered `aecpt_*` agent tools with one dispatcher tool `aecpt` (`action: find|call`) plus a runtime skill `aecpt` registered through `ctx.skills.register`. `find` lists operations with required arguments; `call` validates arguments against each operation's JSON Schema and delegates to the original handler, so the model-facing tool list starts at one entry point instead of eight. The skill carries the workflow, parameter reference and constraints and is loaded on demand; its catalog summary is one line. Tests now exercise operations through the dispatcher (`44/44`); the live dispatcher and `find` were confirmed with a fresh agent. Existing sessions keep the tool list captured at their start, so a new DSH session (or restart) shows the new surface.
 
-v0.1.2 (2026-11-26, ready to release): Fixed all 8 `ctx.tools.register` tool `parameters` to emit standard JSON Schema Draft 2020-12 (`{ type: "object", additionalProperties: false, properties: {...}, required?: [...] }`), removing the uncompiled DSH shorthand map (whose root-level `title` parameter on `aecpt_library`/`aecpt_plan` and missing root `type: "object"` triggered HTTP 400 on strict LLM gateways), and added regression tests validating every registered tool's JSON Schema.
+v0.1.2 (2026-11-26, published on npm): Fixed all 8 `ctx.tools.register` tool `parameters` to emit standard JSON Schema Draft 2020-12 (`{ type: "object", additionalProperties: false, properties: {...}, required?: [...] }`), removing the uncompiled DSH shorthand map (whose root-level `title` parameter on `aecpt_library`/`aecpt_plan` and missing root `type: "object"` triggered HTTP 400 on strict LLM gateways), and added regression tests validating every registered tool's JSON Schema.
 
 v0.1.1 (2026-11-26, published on npm): Added Scheme B zero-copy-paste PKCE auto-polling (`/authorize/poll` + `POST /api/v1/auth/plugin-sessions/`) and one-hop invitation chaining (`/invitations/<token>/?oauth_next=/oauth/authorize/...`) so students paste a supervisor invitation link, click once to register/accept/authorize in browser, and return to an already-connected workbench (with collapsible manual one-time code fallback); replaced the header Settings text button with a gear icon button (`44/44` tests).
 
@@ -110,24 +111,33 @@ v0.12.0 (2026-11-23): KaTeX rendering in the weekly-report panel.
   online-only (503 gate). diff3.js auto-merges disjoint edits; overlapping
   regions open a manual resolution UI. 60s background sync.
 - Markdown export of visible reports from the panel.
-- Tests: `npm test` — 39 (12 diff3, 8 store engine, 4 literature feeds, 2 shared library, 5 math rendering, 3 plan/calendar, 2 plan proxy/connection, 1 account switch/reconnect, 1 AI summary, 1 credential migration).
+- Tests: `npm test` — 44 (12 diff3, 8 store engine, 5 math rendering,
+  4 literature feeds, 4 open-client: invitation mapping / PKCE auto-poll /
+  prompts / proxy+tools, 3 plan/calendar, 2 connection proxy, 2 shared
+  library, 2 summary proxy, 1 plan proxy account guard, 1 account
+  switch/reconnect).
 
 - **Global panel bar entry** (`sidebar.panellist` icon + keyed `main`
   slot, beside Continuity/dsh-conflux) — this is the "plugin bar" users
   see; the header utility button and Plugins→Installed→configure page
   are two additional entries to the same panel.
-- Guide modal auto-pops when unconfigured; the two-step browser
-  authorization completes inside the panel via Host proxy
-  `/authorize/start|complete` (verified end-to-end: login tab →
-  one-time code → connected view with the user's own reports).
+- Guide modal auto-pops when unconfigured; students paste a supervisor
+  invitation link and the panel chains registration/accept/authorization
+  in the browser with zero-copy PKCE auto-polling (Host proxy
+  `/authorize/start|poll|complete`); a collapsible manual one-time-code
+  paste remains as fallback (verified end-to-end against the public
+  staging entry).
 
-- Tools: `aecpt_authorize` / `aecpt_authorize_complete` (browser OAuth
-  PKCE flow), `aecpt_logout`, `aecpt_me`, `aecpt_report`, `aecpt_feeds`,
-  `aecpt_library`. Legacy `aecpt_login` was removed in v0.22.0.
+- Tools: one `aecpt` dispatcher (`action: find|call`) plus an on-demand
+  `aecpt` skill (v0.2.0). Operations: `aecpt_authorize` /
+  `aecpt_authorize_complete` (browser OAuth PKCE flow), `aecpt_logout`,
+  `aecpt_me`, `aecpt_report`, `aecpt_plan`, `aecpt_feeds`, `aecpt_library`.
+  Legacy `aecpt_login` was removed in v0.22.0.
 - Browser authorization flow registered via `ctx.authorization.registerFlow`
   (public OAuth client `aecpt-dsh-plugin`, S256 PKCE, fixed workbench
-  callback page + one-time code paste). Verified end-to-end against the
-  public staging entry; the password never passes through DSH.
+  callback page, zero-copy auto-polling with manual one-time code paste
+  as fallback). Verified end-to-end against the public staging entry;
+  the password never passes through DSH.
 - Client panel in `plugins.row.config` (Plugins -> Installed -> AeCpt
   -> configure): connection state, report list/detail, create/submit/
   feedback. Data flows through the Host same-origin proxy
@@ -140,12 +150,14 @@ Mechanism constraints learned here: a linked local bundle cannot use bare
 `@deepseek-ai/*` imports (plain object tool registrations instead); tool
 output schemas are raw JSON Schema (single types, `required` arrays);
 reinstalling the same version does not refresh the loaded module
-generation — bump the version. Install via `plugin_manager install_bundle`
-with this directory as target.
+generation — bump the version. Students install from npm (`dsh-aecpt`);
+for local development install via `plugin_manager install_bundle` with
+this directory as target.
 
-Next increments: panel visual confirmation and locale routing; HTTPS
-(domain) before any real account; student device distribution
-(installing DSH + this bundle).
+Next increments: in-host DSH acceptance of the dispatcher and unified
+UI, and locale routing. Distribution is live on npm (`dsh-aecpt`);
+devices reach the server over public HTTP IP + high port (no domain for
+now, per the workspace decision).
 
 ## Boundaries
 
