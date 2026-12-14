@@ -1,5 +1,6 @@
 import React from 'react';
 import { ReportMarkdown } from './report-markdown.js';
+import { PaperScope } from './paper-reader.js';
 import { fragmentHeadline } from './report-fragments.js';
 
 const h = React.createElement;
@@ -67,7 +68,7 @@ function FragmentPickRow({ item, workspaceName, checked, expanded, onToggleCheck
  * automatically files it under the current teaching week. Prior fragments
  * from this session or workspace appear in one unified checklist so the user
  * can optionally tick which ones to bridge together. */
-export function SessionPopover({ sessionId, active, api, GuideModal }) {
+export function SessionPopover({ sessionId, active, api, GuideModal, onPaperOpen }) {
   const [status, setStatus] = useState(null);
   const [context, setContext] = useState(null);
   const [selectedIds, setSelectedIds] = useState(() => new Set());
@@ -246,7 +247,7 @@ export function SessionPopover({ sessionId, active, api, GuideModal }) {
     if (context.targetPeriodLabel) statusParts.push(`自动归入 ${context.targetPeriodLabel}`);
   }
 
-  return h(React.Fragment, null,
+  return h(PaperScope, { value: { bindingId: status.bindingId, onOpen: onPaperOpen } },
     h('div', { className: 'aecpt-sp' },
       h('header', { className: 'aecpt-sp-head' },
         h('div', { style: { minWidth: 0 } },

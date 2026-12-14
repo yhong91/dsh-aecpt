@@ -118,7 +118,7 @@ export function WeeklyFragmentsView({
         h('p', { className: 'aecpt-wb-muted' }, ownDraft
           ? '本教学周内从各次对话提取的进展片段会自动汇总于此，点击「AI 提炼完整周报」即可一键去重整合。'
           : '以下为本教学周提交时留档的过程记录，供追溯参考。')),
-      ownDraft && !detail.has_conflict && h('div', { className: 'aecpt-wb-toolbar' },
+      ownDraft && h('div', { className: 'aecpt-wb-toolbar' },
         h('button', {
           type: 'button', className: 'aecpt-wb-btn-ghost', disabled,
           'aria-expanded': adding,
@@ -129,7 +129,7 @@ export function WeeklyFragmentsView({
           onClick: onCompile,
         }, compileBusy ? '正在提炼…' : (hasContent ? 'AI 融合更新周报' : 'AI 提炼完整周报')))),
 
-    adding && ownDraft && !detail.has_conflict && h('form', {
+    adding && ownDraft && h('form', {
       className: 'aecpt-wb-frag-add',
       onSubmit: submitNote,
       onKeyDown: e => { if (e.key === 'Escape' && !disabled) { e.preventDefault(); setAdding(false); } },
@@ -150,9 +150,6 @@ export function WeeklyFragmentsView({
         h('button', { type: 'submit', className: 'aecpt-wb-btn', disabled: disabled || !noteText.trim() }, '记入本周汇总'),
         h('button', { type: 'button', className: 'aecpt-wb-btn-ghost', disabled, onClick: () => setAdding(false) }, '取消'))),
 
-    detail.summary_records_pending > 0 && h('p', { className: 'aecpt-wb-muted' },
-      ownDraft ? `有 ${detail.summary_records_pending} 条片段待同步到服务器。` : `${detail.summary_records_pending} 条片段仅保存在本机。`),
-
     records.length === 0
       ? h('div', { className: 'aecpt-wb-empty' },
         h('p', null, '本周还没有汇总的过程片段。'),
@@ -161,7 +158,7 @@ export function WeeklyFragmentsView({
         records.map(record => h(FragmentItem, {
           key: record.id,
           record,
-          ownDraft: ownDraft && !detail.has_conflict,
+          ownDraft,
           disabled,
           isNew: showNewMarks && !compiledSet.has(record.id),
           onRemove,

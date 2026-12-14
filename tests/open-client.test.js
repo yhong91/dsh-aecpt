@@ -307,18 +307,24 @@ test('Host proxy forwards /meta/ and new/upgraded student tools (aecpt_me, aecpt
         return send(target)
       }
       if (req.url === '/api/v1/reports/sync/' && req.method === 'POST') {
+        assert.equal(body.mode, 'published_only')
         return send({ tasks: [] })
       }
-      if (req.url === '/api/v1/reports/' && req.method === 'POST') {
-        report = { ...report, content: body.content || '', summary_records: body.summary_records || [], summary_count: (body.summary_records || []).length }
+      if (req.url === '/api/v1/reports/submit/' && req.method === 'POST') {
+        report = {
+          ...report,
+          id: 88,
+          status: 'submitted',
+          status_display: '已提交',
+          submitted_at: '2026-11-28T12:00:00Z',
+          revision: report.revision + 1,
+          period: body.period,
+          project: body.project ? { id: body.project, name: '美学评分' } : null,
+          content: body.content,
+          summary_records: body.summary_records,
+          summary_count: body.summary_records.length,
+        }
         return send(report, 201)
-      }
-      if (req.url === '/api/v1/reports/88/' && req.method === 'PATCH') {
-        report = { ...report, revision: report.revision + 1, content: body.content ?? report.content, summary_records: body.summary_records ?? report.summary_records }
-        return send(report)
-      }
-      if (req.url === '/api/v1/reports/88/' && req.method === 'GET') {
-        return send(report)
       }
       return send({ error: { code: 'not_found' } }, 404)
     })
@@ -399,7 +405,7 @@ test('Host proxy forwards /meta/ and new/upgraded student tools (aecpt_me, aecpt
   // 4. Upgraded aecpt_report tool: periods, add_summary (auto period), summaries, and feedback removed
   const reportTool = tools.get('aecpt').operations.get('aecpt_report')
   assert.equal(reportTool.parameters.properties.action.enum.includes('feedback'), false)
-  await assert.rejects(reportTool.execute({ action: 'feedback', id: 88, content: 'x' }, {}), /未知 action/)
+  await assert.rejects(reportTool.execute({ action: 'feedback', id: '88', content: 'x' }, {}), /未知 action/)
 
   // 5. The dispatcher is the only registered tool; operations are validated through it.
   assert.equal(tools.size, 1)
@@ -455,10 +461,41 @@ test('Host proxy forwards /meta/ and new/upgraded student tools (aecpt_me, aecpt
   const periods = await reportTool.execute({ action: 'periods' }, {})
   assert.equal(periods.periods.current.period, '26FA13W')
 
+  // add_summary collects the fragment into a LOCAL draft; nothing is uploaded.
   const added = await reportTool.execute({ action: 'add_summary', content: '### 消融实验完成\n- PSNR 提升 1.2 dB' }, {})
   assert.match(added.record.summary, /PSNR 提升 1.2 dB/)
+  assert.match(String(added.report.id), /^local-/)
+  assert.equal(added.report.status, 'draft')
+  const localId = added.report.id
 
-  const summaries = await reportTool.execute({ action: 'summaries', id: 88 }, {})
+  const summaries = await reportTool.execute({ action: 'summaries', id: localId }, {})
   assert.equal(summaries.summaries.length, 1)
   assert.match(summaries.summaries[0].summary, /消融实验完成/)
+
+  // ids are strings: an integer id is rejected by the dispatcher validation.
+  await assert.rejects(
+    dispatcher.execute({ action: 'call', name: 'aecpt_report', arguments: { action: 'detail', id: 88 } }, {}),
+    /id 应为 string/,
+  )
+
+  // edit stays local and bumps the local revision; revision is optional.
+  const edited = await reportTool.execute({ action: 'edit', id: localId, content: '# 本周周报\n- 消融实验完成' }, {})
+  assert.equal(edited.report.content, '# 本周周报\n- 消融实验完成')
+  assert.equal(edited.report.revision, 2)
+  const staleEdit = reportTool.execute({ action: 'edit', id: localId, content: 'x', revision: 0 }, {})
+  await assert.rejects(staleEdit, /revision_conflict/)
+
+  // submit sends one atomic snapshot and returns the confirmed server detail.
+  const submitted = await reportTool.execute({ action: 'submit', id: localId }, {})
+  assert.equal(submitted.report.status, 'submitted')
+  assert.equal(submitted.report.id, '88')
+  assert.equal(submitted.report.content, '# 本周周报\n- 消融实验完成')
+
+  // The submitted copy is cached; the old local id still resolves to it.
+  const detail = await reportTool.execute({ action: 'detail', id: localId }, {})
+  assert.equal(detail.report.id, '88')
+  assert.equal(detail.report.status, 'submitted')
+  const listed = await reportTool.execute({ action: 'list' }, {})
+  assert.equal(listed.reports.length, 1)
+  assert.equal(listed.reports[0].id, '88')
 })

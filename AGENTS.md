@@ -1,5 +1,7 @@
 # dsh-aecpt
 
+For DSH compatibility, consult `~/Documents/projects/global_configs/agents/dot-agents/DSH-PLUGIN-COMPAT.md` when available. Preserve the student baseline `0.2.2-rc.5`, test current and candidate hosts, and check the lockfile, session isolation, and first installation of the shared library. Change shared sources in `../dsh-aecpt-library` and test generated clients together.
+
 Student client of AeCpt, delivered as an independently installable
 DeepSeek Harness (DSH) plugin. Supervisors use the separately installable
 workbench under `../dsh-aecpt-supervisor/`. Both workbenches share the
@@ -17,6 +19,18 @@ bundle have separate review scopes. The repository is public at
 enabled.
 
 ## Status
+
+**DSH compatibility, 2026-12-15, local only.** Desktop `0.3.0-rc.1` rejected the original `^0.2.2-rc.5 || ^0.2.3-alpha.2` range. The lockfile still listed `^0.2.3-alpha.2`. The student manifest and lockfile now declare `>=0.2.2-rc.5` without an upper bound. Keep the verified minimum. Only exclude a host version when a documented incompatibility cannot be handled safely at runtime. The separate library requires `>=0.2.3-alpha.2`.
+
+Run `npm run test:compat -- <DSH CLI dir>`. The script uses the target's `evaluatePluginCompatibility` and a fresh Cordis context. It checks the `aecpt` tool and skill, disconnected read refusal, explicit `auth: 'required'` on `/aecpt-api`, status read and 403 guard, unload/reload, isolated storage and simulated client registration and fallback. Passed on `0.2.2-rc.5`, `0.2.3-alpha.2`, `0.3.0-rc.1` and `0.3.0-rc.2`. Manifest-only simulations accept `0.3.0`, `0.3.1`, `0.4.0-alpha.1`, `0.4.0` and `1.0.0` and reject `0.2.2-rc.4`. Runtime behavior on those simulated versions is unverified.
+
+Offline tests passed 87/87 and `npm run check:clients` passed. The prior build was 1364284 bytes and `npm pack --dry-run` listed 24 files. This check preserved the build, disabled state and stored data. No real account, server write or publication was involved. Browser panel, PDF and citation interaction on 0.3.x and registry installs and updates remain unverified. To roll back, restore the prior verified manifest, lockfile, route configuration, test and documentation with the matching host. No storage migration is needed.
+
+Isolated real-host acceptance (2026-12-08): Ran the actual student bundle in a fresh DSH `0.2.3-alpha.2` web profile under a dedicated `DSH_HOME`, against a dedicated PostgreSQL database with fictional papers and accounts. The first attempt found a real regression: `main` crashed with `cannot get property "sessions" without inject` after citation support began reading `ctx.sessions`; `export const inject` now declares `['slots', 'sessions']`, with a regression assertion in `tests/library-sidebar.test.js`. After rebuilding and restarting, the workbench and independent right-sidebar library both opened without a new slot crash. Verified in the real browser: OAuth authorization, guide discovery and opening of `AeCpt 文献库`, approved-paper search, PDF request 200 and download notice, one real `conversation.send`, a cross-search two-paper citation, copy-only fallback without a bound Session, offline `fetch failed` with a retry, and successful reload after the server returned. Library-scoped axe reported zero violations (17 contrast checks were incomplete because an overlapping element prevented background determination; the wider DSH shell has unrelated existing findings). Final unit suite `77/77`, build `1337522` bytes. No production server, current DSH profile, real account or real npm install/update was touched. A second isolated visual pass exercised the light theme, the 390px layout, split view, and fullscreen enter/exit: the library had no horizontal overflow and all of those modes worked. The light-theme, library-scoped axe run again found zero violations (the same incomplete contrast checks caused by host overlap). The narrow 640px host view clipped parts of the shell's left navigation, but the library itself stayed inside the viewport; this is not a library overflow. While setting up that pass, an expected account-switch confirmation appeared because the isolated server differed from the previous cached one; accepting it completed the connection, so that prompt is not an authorization defect.
+
+Independent library sidebar + citations (2026-12-08, pending release): Added an independently openable right-sidebar「AeCpt 文献库」tab through the official two-stage public path verified against the installed `@deepseek-ai/dsh-client-ui-sidebar-right` (README + `tab-registry.ts`/`contract/slots.ts`) and live `cordis_inspect` Slots: `ctx.sidebarRightTabs.register({ id:'aecpt-library', kind:'aecpt-library', title, guide entry, keepMounted })` plus the keyed `sidebar.right.pane.tab` body and `sidebar.right.pane.tab.title` chip under the same id. The registration rides `ctx.inject(['sidebarRightTabs','sessions','layout'])` so older DSH without the tab registry keeps the workbench panel and simply skips this surface. The body reuses `LibraryPanel` and the same Host proxy/binding contract (shared `src/client/api.js`), loads its own `/status`, echoes the binding id and reloads on `binding_changed`; no Agentero source was copied. Per-paper and multi-select「引用到对话」send a concise real citation (author/year/title/venue + DOI/arXiv/url links) through the verified seam `ctx.sessions.scope(sessionId).get('conversation').send(text)` only on an explicit click; without a bound session the button is「复制引用」, and a failed send never claims success (it falls back to copying the same text or a manual-copy box). BibTeX copy/export stays distinct. Pure formatting and the send seam live in `src/host/citation.js` (no DOM/React/Node builtins, shared by the Host and the browser bundle). Agent-facing `aecpt_library` gained a `cite` action (q/tag/ids, optional style plain|markdown) returning formatted citation(s) + BibTeX as text only — never writes a file; ids are validated as integers and capped at 20, search results capped at 20, unknown ids/styles rejected honestly. Skill flows/summary and README/DETAIL updated. UI review fixes (same day, no blockers): M1 multi-citation now covers ALL selected ids in selection order (cross-search choices included) via the pure `resolveSelectedPapers` helper, fetching papers missing from the current results through the allowlisted `GET /library/papers/<id>/`, refusing >20 with an explicit notice (never silent truncation), and the toolbar count/title agree; M2 the main workbench `LibraryPanel` also receives `sessionId`+`sendCitation` (same official seam, `ctx.sessions` forwarded by the slot entries) so it sends when a Session is bound and copies only without one; L1 the sidebar shows a retryable `role=alert` error when a refresh fails after load; L2 `useTabInfo()` is called unconditionally as a stable hook; L3 an inactive body attaches no focus listener; L4 the manual-copy box is `role=alert` and auto-focuses/selects its textarea; L5 send-fallback copy and no-session copy use the same `citationMessage` text. Verified with `77/77` tests (8 citation formatting/send-failure/host-cite + 3 `resolveSelectedPapers` selection-order/missing-fetch/explicit-cap; 5 sidebar registration/degradation/factory/wiring + 1 review-fix wiring), `npm run build` (1337511 bytes, 113 notices) and `npm pack --dry-run` (21 files). In-host rendering of the right-sidebar tab and guide entry, and a real conversation send, remain unverified. No version bump, publish, commit, install or deploy was performed.
+
+Local-only drafts + native plugin update (2026-12-08, pending release): Finished the local-only draft rewrite. New/edit/manual summaries/AI summary/compile/undo persist only in `~/.aecpt/dsh/<account>.json` (migration keeps old `localContent`/`payload.content` and old id aliases); server drafts are ignored, never merged or uploaded. `syncNow` posts `{ mode: 'published_only' }` with only cached submitted copies and applies `pull`/`noop`/`delete` tasks. Submission is one atomic `POST /api/v1/reports/submit/` with `{ period, project, content, summary_records }`: 201 first, 200 idempotent retry, 409 `report_submission_conflict` caches the server snapshot, lost/unconfirmed replies keep the draft (503/502); no legacy fallback (retired server draft routes answer 410 `report_client_upgrade_required`). Every authenticated call carries `X-Aecpt-Student-Plugin-Version` from package.json (`server-headers.js`). `aecpt_report` ids are single-type strings (`local-…` or numeric), edit revision optional; the conflict/pending UI was removed and the panel adapted to `draftCount`/`unsubmittedSummaries`. New version reminder follows the dsh-context pattern: Host `GET /aecpt-api/plugin-version` asks the DSH-native `pluginManager.listVersions('dsh-aecpt')` (verified contract via cordis_inspect; no direct npm lookup, no `/meta` latest field, no dismissal persistence) and the header shows a «新版本 ↑ vX» button only for a newer stable, compatible, non-deprecated bundle version; clicking opens a confirmation dialog and only «立即更新» posts `/aecpt-api/plugin-update`, which re-verifies the recommended target and calls `updateBundle`, reporting applied/restart-required/failed (with diagnostics and restore) and a neutral HMR-reload notice when the response is cut off. Linked/path installs (`refused: not-updatable`), registry failures and older DSH without the service stay quiet. UI review fixes (same day): the version check is a reusable `load` re-run on mount, hourly, and after every dialog close/update; a successful `applied` update hides the stale button, `restart-required` shows a «vX 待重启» entry instead of offering another update, and a failed attempt keeps the error readable while retry reads the refreshed target; the updating dialog offers 「后台继续并关闭」 (Host install continues, header keeps a status entry); focus moves to the new primary action on phase change; submit `409 report_submission_conflict` auto-refreshes the list (server copy + preserved draft both visible, draft never overwritten) with guidance to compare and choose; the submit hint shows on both report tabs. Pure panel logic lives in `src/client/panel-logic.js` (update-entry state machine, conflict notice, submit hint) and is unit-tested without DOM. Verified with `60/60` tests (8 rewritten store-engine, 8 new plugin-update against a contract-faithful fake — no real install on the dev machine, 8 new panel-logic), `npm run build`, and docs refresh (README, SERVER_API, DETAIL). In-host rendering of the update button and a real registry update remain unverified. No version bump, publish, commit or install was performed.
 
 Source tree consolidation (2026-12-01, pending release): Moved the 20 flat root modules into `src/host/` (index, binding, store, diff3, feeds, library, prompts), `src/client/` (client, session-popover, overview/report/plan/feeds/library panels, report-markdown/report-math, and the three stylesheets), and `scripts/build-client.js`. Package export `.` now resolves to `./src/host/index.js`; `files` ships `src/host/` plus `dist/`; the esbuild entry is `src/client/client.js`. Relative imports inside each group are unchanged, so no module code was edited; only test import paths, the build script root, and package.json paths moved. Verified with `44/44` tests, a byte-identical client bundle (1325311 bytes, 113 notices), `npm pack --dry-run` (18 files), and a live isolated `0.2.2-rc.5` web profile: the moved Host entry loaded, `/aecpt-api/status` responded, the client bundle stayed listed by the module loader, and the startup log was clean. No runtime behavior change; linked installs need a version bump and a DSH restart to pick up the new tree.
 
@@ -105,24 +119,37 @@ v0.12.0 (2026-11-23): KaTeX rendering in the weekly-report panel.
 - Acceptance runs must leave the user's binding intact (do not log out
   as cleanup); test with a separate account and restore afterwards.
 
-- **Local-server sync layer** (manifest-diff, adapted from
-  obsidian-fast-note-sync semantics, independent implementation):
-  Host local store per binding under `~/.aecpt/dsh`; reads always
-  local (offline-capable, watermark banner); draft writes local-first
-  with online push / offline queue + reconnect flush; submit/feedback
-  online-only (503 gate). diff3.js auto-merges disjoint edits; overlapping
-  regions open a manual resolution UI. 60s background sync.
+- **Local-only draft store + published-copy sync** (manifest-diff semantics,
+  independent implementation): Host store per account under `~/.aecpt/dsh`;
+  draft writes (create/edit/manual + AI summaries/compile/undo) persist only
+  locally with `local-…` ids; reads are local (offline-capable, watermark
+  banner). `syncNow` posts `{ mode: 'published_only' }` listing only cached
+  submitted copies and applies `pull`/`noop`/`delete`; server drafts are
+  ignored, never merged or uploaded. Submit is one atomic
+  `POST /api/v1/reports/submit/` (201 first / 200 retry / 409
+  `report_submission_conflict` snapshot; unconfirmed replies keep the draft).
+  No legacy fallback; retired server draft routes answer 410
+  `report_client_upgrade_required`. diff3.js is retained as a general module
+  with regression tests but is no longer on the draft path. 60s background
+  sync refreshes published copies only.
 - Markdown export of visible reports from the panel.
-- Tests: `npm test` — 44 (12 diff3, 8 store engine, 5 math rendering,
+- Tests: `npm test` — 77 (12 diff3, 8 store engine, 8 plugin update,
+  8 panel logic, 11 citation, 6 library sidebar, 5 math rendering,
   4 literature feeds, 4 open-client: invitation mapping / PKCE auto-poll /
-  prompts / proxy+tools, 3 plan/calendar, 2 connection proxy, 2 shared
-  library, 2 summary proxy, 1 plan proxy account guard, 1 account
-  switch/reconnect).
+  prompts / proxy+tools, 3 plan/calendar, 2 connection proxy, 2 shared library,
+  2 summary proxy, 1 plan proxy account guard, 1 account switch/reconnect).
 
 - **Global panel bar entry** (`sidebar.panellist` icon + keyed `main`
   slot, beside Continuity/dsh-conflux) — this is the "plugin bar" users
   see; the header utility button and Plugins→Installed→configure page
   are two additional entries to the same panel.
+- **Independent right-sidebar library tab** (`AeCpt 文献库`, key
+  `aecpt-library`): registered through the official two-stage public path
+  (`ctx.sidebarRightTabs.register` type + guide entry, keyed
+  `sidebar.right.pane.tab` body and `sidebar.right.pane.tab.title` chip),
+  optional via `ctx.inject` so older DSH without the tab registry skips it.
+  It reuses `LibraryPanel` and the shared `api.js`/binding contract — no
+  duplicate library business logic and no Agentero source.
 - Guide modal auto-pops when unconfigured; students paste a supervisor
   invitation link and the panel chains registration/accept/authorization
   in the browser with zero-copy PKCE auto-polling (Host proxy
@@ -165,5 +192,5 @@ now, per the workspace decision).
 
 - This repository is published publicly under MIT at `https://github.com/yhong91/dsh-aecpt` and distributed on npm as `dsh-aecpt`.
 - Never hardcode any real server IP, domain, student personal information, or credentials anywhere in code, fixtures, or documentation; server URLs are resolved from the supervisor's invitation link or optional user configuration.
-- Keep `dist/client.js` and `dist/THIRD-PARTY-NOTICES.txt` reproducible via `npm run build` and verified by `npm test` (`44` unit tests) and `npm pack --dry-run`.
+- Keep `dist/client.js` and `dist/THIRD-PARTY-NOTICES.txt` reproducible via `npm run build` and verified by `npm test` (`87` unit tests) and `npm pack --dry-run`.
 - UI strings are Simplified Chinese; code, comments, and this file are English.

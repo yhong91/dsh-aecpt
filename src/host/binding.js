@@ -11,6 +11,7 @@
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { lastAccount, localWorkSummary, rememberAccount } from './store.js'
+import { bearerHeaders } from './server-headers.js'
 
 export const DEFAULT_SERVER_URL = ''
 export const RECORD_KEY = 'dsh-aecpt/default'
@@ -198,7 +199,7 @@ export async function exchangeAndMint(base, code, verifier, signal) {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${tokenBody.data.access_token}`,
+      ...bearerHeaders(tokenBody.data.access_token),
     },
     body: JSON.stringify({ name: 'DSH 插件（浏览器授权）' }),
     redirect: 'error',
@@ -212,7 +213,7 @@ export async function exchangeAndMint(base, code, verifier, signal) {
 /** Server-confirmed identity behind a token. */
 export async function fetchProfile(base, token, signal) {
   const res = await fetch(`${base}/api/v1/me/`, {
-    headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+    headers: { ...bearerHeaders(token), Accept: 'application/json' },
     redirect: 'error',
     signal: signal ?? AbortSignal.timeout(15_000),
   })
@@ -234,7 +235,7 @@ export async function revokeToken(base, token) {
   try {
     await fetch(`${base}/api/v1/auth/tokens/current/revoke/`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
+      headers: bearerHeaders(token),
       redirect: 'error',
       signal: AbortSignal.timeout(5_000),
     })

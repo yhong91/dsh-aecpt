@@ -1,6 +1,6 @@
 {
   "name": "dsh-aecpt",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "license": "MIT",
   "type": "module",
   "description": "AeCpt student research workbench plugin for DeepSeek Harness (DSH)",
@@ -21,7 +21,7 @@
     "workbench"
   ],
   "engines": {
-    "dsh": "^0.2.2-rc.5 || ^0.2.3-alpha.2"
+    "dsh": ">=0.2.2-rc.5"
   },
   "exports": {
     ".": "./src/host/index.js",
@@ -51,6 +51,7 @@
   "scripts": {
     "build": "node scripts/build-client.js",
     "test": "node --test tests/*.test.js",
+    "test:compat": "node scripts/test-compat.cjs",
     "prepublishOnly": "npm run build && npm test"
   },
   "overrides": {

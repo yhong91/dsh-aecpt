@@ -1,6 +1,8 @@
 import React from 'react';
 import MDEditor, { bold, heading2, unorderedListCommand, link } from '@uiw/react-md-editor/nohighlight';
 import { reportMath } from './report-math.js';
+import { remarkPaperRefs } from '../host/paper-ref.js';
+import { PaperAnchor } from './paper-reader.js';
 import 'katex/dist/katex.css';
 import './report-markdown.css';
 
@@ -30,11 +32,10 @@ const previewOptions = {
   skipHtml: true,
   disableCopy: true,
   ...reportMath,
+  remarkPlugins: [...reportMath.remarkPlugins, remarkPaperRefs],
   urlTransform: previewUrl,
   components: {
-    a: ({ children, href }) => href
-      ? h('a', { href, ...(href.startsWith('#') ? {} : { target: '_blank', rel: 'noopener noreferrer' }) }, children)
-      : h('span', null, children),
+    a: PaperAnchor,
     img: ({ alt, src }) => src
       ? h('a', { href: src, target: '_blank', rel: 'noopener noreferrer' }, alt || '查看图片')
       : h('span', null, alt),

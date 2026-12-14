@@ -1,12 +1,32 @@
 import React from 'react';
 import { ReportEditor, ReportMarkdown } from './report-markdown.js';
+import { ReadingResponse } from './reading-response.js';
+import { appendReading } from '../host/reading.js';
 import { WeeklyFragmentsView } from './report-fragments.js';
 import { SessionPopover } from './session-popover.js';
 import { PlanPanel } from './plan-panel.js';
 import { OverviewPanel } from './overview-panel.js';
 import { FeedsPanel } from './feeds-panel.js';
 import { LibraryPanel } from './library-panel.js';
+import { updateTarget, updateEntryState, submitConflictNotice, submitHintFor } from './panel-logic.js';
+import { api } from './api.js';
+import { LibraryNotice } from './library-notice.js';
+const libraryMessages = {
+  "libraryInstalling": "正在安装公用论文库，工作台可继续使用。",
+  "libraryUpdating": "正在更新公用论文库。",
+  "libraryFailure": "公用论文库检查或安装未完成。仍可在工作台查阅论文。",
+  "libraryApproval": "公用论文库需要在 DSH 插件管理器中确认安装。",
+  "libraryIncompatible": "当前 DSH 不支持目标论文库版本。仍可在工作台查阅论文。",
+  "libraryRestart": "公用论文库已安装，重启 DSH 后生效。",
+  "libraryRetry": "重新检查论文库"
+};
+const libraryText = key => libraryMessages[key];
+import { AeCptIcon } from './brand.js';
+import { registerLibrarySidebar } from './library-sidebar.js';
+import { PaperScope, registerPaperReader } from './paper-reader.js';
+import { sendCitation } from '../host/citation.js';
 import './plan-panel.css';
+import './paper-reader.css';
 import './workbench.css';
 
 const h = React.createElement;
@@ -18,25 +38,6 @@ const REPORT_TONE = {
   reviewed: 'done',
 };
 
-/** Host proxy call. Every request carries the panel marker; requests made for
- * a connected account also echo its binding id so a view opened for an
- * earlier connection cannot act on a later one. */
-async function api(path, options = {}, bindingId) {
-  const headers = { 'X-Aecpt-Client': '1', ...options.headers };
-  if (bindingId) headers['X-Aecpt-Binding'] = bindingId;
-  if (options.body !== undefined && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
-  const res = await fetch('/aecpt-api' + path, { cache: 'no-store', ...options, headers });
-  const data = await res.json().catch(() => null);
-  if (!res.ok) {
-    const error = new Error(data?.error?.detail || ('HTTP ' + res.status));
-    error.status = res.status;
-    error.code = data?.error?.code;
-    error.data = data;
-    throw error;
-  }
-  return data;
-}
-
 const authorName = a => (a && (a.full_name || a.username)) || '';
 const accountLabel = a => {
   if (!a) return '';
@@ -46,9 +47,8 @@ const accountLabel = a => {
 const localWorkText = w => {
   if (!w) return '';
   const parts = [];
-  if (w.pendingCount) parts.push(w.pendingCount + ' 条未同步修改');
-  if (w.conflictCount) parts.push(w.conflictCount + ' 条待解决冲突');
-  if (w.unsubmittedSummaries) parts.push(w.unsubmittedSummaries + ' 条未提交的 AI 总结');
+  if (w.draftCount) parts.push(w.draftCount + ' 份本机草稿');
+  if (w.unsubmittedSummaries) parts.push(w.unsubmittedSummaries + ' 条未提交的过程片段');
   return parts.join('、');
 };
 const periodLabel = report => report?.period_label || report?.period || '';
@@ -237,7 +237,7 @@ function GuideModal({ onClose, onDone, account, defaultServerUrl }) {
         h('p', { style: { fontSize: 13, marginBottom: 4 } }, '本次授权：' + accountLabel(incoming)),
         h('p', { style: { fontSize: 13, marginBottom: 8 } }, '本机缓存：' + accountLabel(previous)),
         work && h('p', { className: 'aecpt-wb-banner', style: { marginBottom: 8 } }, accountLabel(previous) + ' 在本机还有 ' + work +
-          '。切换后这些内容保留在本机，改回该账号后继续同步。'),
+          '。切换后这些内容保留在本机，改回该账号后继续使用。'),
         h('p', { className: 'aecpt-wb-muted' }, '如果浏览器自动登录了别人的账号，请取消后在授权页切换账号。'),
         error && h('p', { className: 'aecpt-wb-error', role: 'alert', style: { marginTop: 8 } }, error),
         h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, marginTop: 14 } },
@@ -403,7 +403,7 @@ function SettingsModal({ status, api, onClose, onDone }) {
     }
   }
   const localWork = localWorkText({
-    pendingCount: status.pendingCount, conflictCount: status.conflictCount,
+    draftCount: status.draftCount,
     unsubmittedSummaries: status.unsubmittedSummaries,
   });
   return h('div', { className: 'aecpt-wb-scrim', onClick: e => { if (e.target === e.currentTarget && !busy) onClose(); } },
@@ -440,8 +440,8 @@ function SettingsModal({ status, api, onClose, onDone }) {
         confirming && h('label', { style: { display: 'flex', gap: 8, alignItems: 'center', fontSize: 13 } },
           h('input', { type: 'checkbox', checked: clearCache, disabled: busy, onChange: e => { setClearCache(e.target.checked); setUnsynced(null); } }),
           '同时清除本机缓存与文献订阅（公用电脑使用）'),
-        unsynced && h('p', { className: 'aecpt-wb-banner', role: 'alert' }, '本机还有 ' + (localWorkText(unsynced) || '未同步内容') +
-          '，清除后无法恢复。建议先联网同步，或取消勾选只断开连接。'),
+        unsynced && h('p', { className: 'aecpt-wb-banner', role: 'alert' }, '本机还有 ' + (localWorkText(unsynced) || '未提交的草稿') +
+          '，清除后无法恢复。建议先提交草稿，或取消勾选只断开连接。'),
         error && h('p', { className: 'aecpt-wb-error', role: 'alert' }, error)),
       h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16, flexWrap: 'wrap' } },
         confirming ? h(React.Fragment, null,
@@ -453,11 +453,156 @@ function SettingsModal({ status, api, onClose, onDone }) {
         h('button', { type: 'button', className: 'aecpt-wb-btn-ghost', disabled: busy, onClick: onClose }, '关闭'))));
 }
 
+/** Plugin update confirmation: shows current → target, explains the reload,
+ * and only calls the Host update route after the user clicks 立即更新. While
+ * updating, 「后台继续并关闭」 closes the dialog without aborting the Host
+ * install; the header keeps a clear status entry. */
+function UpdateModal({ info, phase, result, error, onStart, onClose }) {
+  const dialogRef = useRef(null);
+  const actionRef = useRef(null);
+  useDialogAccessibility(dialogRef, { canClose: true, onClose });
+  // Move focus to the dialog's new primary action whenever the phase changes.
+  useEffect(() => {
+    const action = actionRef.current?.querySelector('button:not(:disabled)');
+    (action || dialogRef.current)?.focus();
+  }, [phase]);
+  const target = updateTarget(info);
+  const busy = phase === 'updating';
+  return h('div', { className: 'aecpt-wb-scrim', onClick: e => { if (e.target === e.currentTarget) onClose(); } },
+    h('div', { ref: dialogRef, tabIndex: -1, className: 'aecpt-wb-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': '插件更新' },
+      h('h3', { style: { marginBottom: 8, fontSize: 16 } }, 'AeCpt 插件新版本'),
+      target
+        ? h('p', { style: { fontSize: 13, marginBottom: 8 } }, '当前版本 v' + (info.current || '') + ' → 新版本 v' + target)
+        : h('p', { style: { fontSize: 13, marginBottom: 8 } }, '当前没有可更新的稳定版本。'),
+      phase === 'confirm' && target && h(React.Fragment, null,
+        h('p', { className: 'aecpt-wb-muted' },
+          '更新由 DSH 插件管理执行：从 npm 安装新版本并重新加载插件。本机草稿与过程片段保存在 ~/.aecpt，不受更新影响。'),
+        h('p', { className: 'aecpt-wb-muted', style: { marginTop: 6 } },
+          '更新过程中插件会短暂重载；若提示需要重启，请重启 DSH 后生效。')),
+      busy && h('p', { className: 'aecpt-wb-notice', role: 'status', style: { marginTop: 8 } },
+        '正在更新…（安装新版本并重新加载插件）'),
+      phase === 'done' && h('p', { className: 'aecpt-wb-notice', role: 'status', style: { marginTop: 8 } },
+        result?.restartRequired
+          ? `已安装 v${result.to}，重启 DSH 后生效。`
+          : `已更新到 v${result?.to || target}，新版本已生效；刷新面板后使用新界面。`),
+      phase === 'reloading' && h('p', { className: 'aecpt-wb-notice', role: 'status', style: { marginTop: 8 } },
+        '更新请求已发出，插件可能正在重载，连接暂时中断。若界面未自动恢复，请重启 DSH 或到插件页查看更新结果。'),
+      phase === 'failed' && h('p', { className: 'aecpt-wb-error', role: 'alert', style: { marginTop: 8 } }, error),
+      h('div', { ref: actionRef, style: { display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14, flexWrap: 'wrap' } },
+        phase === 'confirm' && target && h(React.Fragment, null,
+          h('button', { type: 'button', className: 'aecpt-wb-btn-ghost', onClick: onClose }, '取消'),
+          h('button', { type: 'button', className: 'aecpt-wb-btn', onClick: onStart }, '立即更新')),
+        phase === 'confirm' && !target && h('button', { type: 'button', className: 'aecpt-wb-btn', onClick: onClose }, '关闭'),
+        busy && h(React.Fragment, null,
+          h('button', { type: 'button', className: 'aecpt-wb-btn-ghost', onClick: onClose }, '后台继续并关闭'),
+          h('button', { type: 'button', className: 'aecpt-wb-btn', disabled: true }, '正在更新…')),
+        phase === 'failed' && h(React.Fragment, null,
+          h('button', { type: 'button', className: 'aecpt-wb-btn-ghost', onClick: onClose }, '关闭'),
+          target && h('button', { type: 'button', className: 'aecpt-wb-btn', onClick: onStart }, '重试')),
+        (phase === 'done' || phase === 'reloading') && h('button', { type: 'button', className: 'aecpt-wb-btn', onClick: onClose }, '关闭'))));
+}
+
+/** Header «新版本» entry, shown only when the DSH plugin manager offers a
+ * newer stable version. The check re-runs on mount, hourly, and after every
+ * dialog close/update so the button never goes stale; linked/path installs
+ * and lookup failures stay quiet. */
+function UpdateNotice({ api }) {
+  const [info, setInfo] = useState(null);
+  const [open, setOpen] = useState(false);
+  const [phase, setPhase] = useState('confirm');
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState('');
+  const [restartPending, setRestartPending] = useState(null);
+  const load = useCallback(async () => {
+    try {
+      const data = await api('/plugin-version', { cache: 'no-store' });
+      setInfo(data);
+    } catch { /* offline or older DSH: no reminder */ }
+  }, [api]);
+  useEffect(() => {
+    load();
+    const timer = setInterval(load, 60 * 60 * 1000);
+    return () => clearInterval(timer);
+  }, [load]);
+
+  const startUpdate = useCallback(async () => {
+    // Read the target at click time: a retry after a failed attempt uses the
+    // refreshed check, never the stale version.
+    const target = updateTarget(info);
+    if (!target || phase === 'updating') return;
+    setPhase('updating'); setError('');
+    try {
+      const data = await api('/plugin-update', { method: 'POST', body: JSON.stringify({ version: target }) });
+      setResult(data);
+      setPhase('done');
+      if (data?.restartRequired) setRestartPending({ to: data.to || target });
+    } catch (e) {
+      if (e.code) {
+        const diagnostic = e.data?.error?.diagnostic;
+        setError(String(e.message || e) + (diagnostic ? `（${diagnostic}）` : ''));
+        setPhase('failed');
+      } else {
+        // With HMR the running Host is replaced mid-update, so the response
+        // can be cut off. The install may still succeed; say so neutrally.
+        setPhase('reloading');
+      }
+    } finally {
+      // Re-check so closing the dialog or retrying sees the fresh state.
+      void load();
+    }
+  }, [api, info, phase, load]);
+
+  const close = useCallback(() => { setOpen(false); void load(); }, [load]);
+  const entry = updateEntryState({ info, phase, result, restartPending, dialogOpen: open });
+
+  let statusEntry = null;
+  if (entry.mode === 'restart') {
+    statusEntry = h('span', {
+      className: 'aecpt-wb-update-status', role: 'status',
+      title: `已安装 v${entry.to}，重启 DSH 后生效`,
+    }, `v${entry.to} 待重启`);
+  } else if (entry.mode === 'updating') {
+    statusEntry = h('button', {
+      type: 'button', className: 'aecpt-wb-update-status', role: 'status', onClick: () => setOpen(true),
+      title: '插件更新在后台继续，点击查看',
+    }, '正在后台更新…');
+  } else if (entry.mode === 'reloading') {
+    statusEntry = h('button', {
+      type: 'button', className: 'aecpt-wb-update-status', role: 'status', onClick: () => setOpen(true),
+      title: '更新已提交，插件可能正在重载，点击查看',
+    }, '更新已提交，等待重载…');
+  } else if (entry.mode === 'failed') {
+    statusEntry = h('button', {
+      type: 'button', className: 'aecpt-wb-update-status', 'data-tone': 'error', onClick: () => setOpen(true),
+      title: '插件更新失败，点击查看原因并重试',
+    }, '更新失败，点击查看');
+  }
+
+  return h(React.Fragment, null,
+    statusEntry,
+    entry.mode === 'button' && h('button', {
+      type: 'button', className: 'aecpt-wb-update-btn', onClick: () => setOpen(true),
+      title: `发现新版本 v${entry.target}（当前 v${entry.current}），点击查看更新`,
+      'aria-label': `插件新版本 v${entry.target} 可用，点击查看更新`,
+    },
+      h('span', { className: 'aecpt-wb-update-label' }, '新版本'),
+      h('span', { className: 'aecpt-wb-update-version' }, '↑ v' + entry.target)),
+    open && h(UpdateModal, { info, phase, result, error, onStart: startUpdate, onClose: close }));
+}
+
 function Panel(props) {
   const view = props?.view || 'page';
   const surface = props?.surface || 'embedded';
   const sessionId = props?.sessionId || '';
   const panelActive = props?.active !== false;
+  // M2: when this panel is rendered with a bound Session, the library tab sends
+  // citations through the same official seam as the sidebar; without a Session
+  // it copies. ctx.sessions is forwarded by the slot entries below.
+  const sessions = props?.sessions;
+  const sendLibraryCitation = useCallback(
+    text => sendCitation({ sessions, sessionId, text }),
+    [sessions, sessionId],
+  );
   const [status, setStatus] = useState(null);
   const [section, setSection] = useState('overview');
   const [planOpened, setPlanOpened] = useState(false);
@@ -478,10 +623,11 @@ function Panel(props) {
   const [compileBusy, setCompileBusy] = useState(false);
   const [summaryNote, setSummaryNote] = useState('');
   const [reportTab, setReportTab] = useState('report');
+  // The workbench outlives detail panes. Keep other unsaved answers on navigation.
+  const readingDrafts = useRef(new Map());
   const [content, setContent] = useState('');
   const [guide, setGuide] = useState(false);
   const [editContent, setEditContent] = useState('');
-  const [conflictText, setConflictText] = useState('');
   const [exportPath, setExportPath] = useState('');
   const reportView = useRef(null);
   const detailSeq = useRef(0);
@@ -503,13 +649,13 @@ function Panel(props) {
     id: detail?.id,
     editing,
     changedBody: Boolean(editing && detail && editContent !== (detail.content || '')),
-    changedConflict: Boolean(detail?.conflict && conflictText !== detail.conflict.merged),
   };
   useEffect(() => () => { reportView.current = null; }, []);
 
   const acceptStatus = useCallback(current => {
     const nextAccount = current.connected ? JSON.stringify([current.serverUrl, current.username]) : null;
     const changed = account.current !== nextAccount;
+    if (bindingRef.current !== current.bindingId) readingDrafts.current.clear();
     if (changed && account.current !== null) {
       setReports([]);
       setReportsLoaded(false);
@@ -521,7 +667,6 @@ function Panel(props) {
       setPeriod('');
       setContent('');
       setEditContent('');
-      setConflictText('');
       setExportPath('');
       setSummaryNote('');
     }
@@ -623,7 +768,7 @@ function Panel(props) {
       if (seq !== detailSeq.current) return;
       const current = reportView.current;
       if (preserveFromId !== undefined && current?.id !== preserveFromId) return;
-      if (skipChanged && (current?.changedBody || current?.changedConflict)) return;
+      if (skipChanged && current?.changedBody) return;
       setDetail(d);
       if (tab) {
         setReportTab(tab);
@@ -634,7 +779,6 @@ function Panel(props) {
       }
       if (!keepEditing && preserveFromId === undefined) setEditing(false);
       if (preserveFromId === undefined || !current.changedBody) setEditContent(d.content || '');
-      if (preserveFromId === undefined || !current.changedConflict) setConflictText(d.conflict?.merged || '');
     } catch (e) {
       if (seq === detailSeq.current) setError(String(e.message || e));
     }
@@ -656,7 +800,7 @@ function Panel(props) {
   }, [section, reportsLoaded, creating, reports, detail, academicPeriods, openDetail]);
 
   const summarize = useCallback(async () => {
-    if (!sessionId || !period || summaryBusy || compileBusy || reportView.current?.changedBody || reportView.current?.changedConflict) return;
+    if (!sessionId || !period || summaryBusy || compileBusy || reportView.current?.changedBody) return;
     setSummaryBusy(true); setError(''); setSummaryNote('');
     try {
       const result = await papi('/summarize', {
@@ -684,7 +828,7 @@ function Panel(props) {
   }, [sessionId, period, summaryBusy, compileBusy, papi, refresh, openDetail]);
 
   const compileReport = useCallback(async (id) => {
-    if (!id || compileBusy || summaryBusy || reportView.current?.changedBody || reportView.current?.changedConflict) return;
+    if (!id || compileBusy || summaryBusy || reportView.current?.changedBody) return;
     setCompileBusy(true); setError(''); setSummaryNote('');
     try {
       const result = await papi(`/reports/${id}/compile/`, {
@@ -791,7 +935,9 @@ function Panel(props) {
         h('header', { className: 'aecpt-wb-header' },
           h('div', null,
             h('h1', { className: 'aecpt-wb-title' }, h(AeCptIcon, { size: 19 }), h('span', null, 'AeCpt 科研工作台')),
-            h('p', { className: 'aecpt-wb-sub' }, '尚未连接工作台服务器'))),
+            h('p', { className: 'aecpt-wb-sub' }, '尚未连接工作台服务器')),
+          h('div', { className: 'aecpt-wb-actions' }, h(UpdateNotice, { api }))),
+        h(LibraryNotice, { api, t: libraryText }),
         h('div', { className: 'aecpt-wb-card aecpt-wb-stack aecpt-wb-connect' },
           h('div', { className: 'aecpt-wb-connect-head' },
             h('span', { className: 'aecpt-wb-connect-mark' }, h(AeCptIcon, { size: 30 })),
@@ -825,27 +971,28 @@ function Panel(props) {
     if (reportView.current?.id !== id) return;
     setDetail(updated);
     setEditContent(updated.content || '');
-    setConflictText(updated.conflict?.merged || '');
     setEditing(false);
     setEditGuardNote('');
     return updated;
-  }, async (updated, visibleReports) => {
-    if (!updated?.dirty || !visibleReports) return;
-    const current = refreshedReport(updated, visibleReports);
-    if (current && (current.id !== updated.id || !current.dirty || current.has_conflict)) {
-      await openDetail(current.id, updated.id);
-    }
   });
   const submitReport = (id) => run(async () => {
-    const updated = await papi('/reports/' + id + '/submit/', { method: 'POST', body: '{}' });
-    setDetail(updated);
-    setEditContent(updated.content || '');
-    setEditing(false);
-    setEditGuardNote('');
-  });
-  const resolve = (id, choice) => run(async () => {
-    await papi('/reports/' + id + '/resolve/', { method: 'POST', body: JSON.stringify({ choice, content: conflictText }) });
-    await openDetail(id);
+    try {
+      const updated = await papi('/reports/' + id + '/submit/', { method: 'POST', body: '{}' });
+      setDetail(updated);
+      setEditContent(updated.content || '');
+      setEditing(false);
+      setEditGuardNote('');
+      return null;
+    } catch (e) {
+      const notice = submitConflictNotice(e);
+      if (!notice) throw e;
+      // 409 report_submission_conflict: the Host cached the server's submitted
+      // copy and kept the local draft. run() refreshes the list next so both
+      // copies are visible; the open draft detail is never overwritten.
+      return notice;
+    }
+  }, async (notice) => {
+    if (notice) setError(notice);
   });
 
   const offline = !status.online;
@@ -853,9 +1000,7 @@ function Panel(props) {
   const changedBody = reportView.current.changedBody;
   const hasReportBody = Boolean((detail?.content || '').trim());
   const fragmentCount = detail?.summary_records?.length ?? 0;
-  const submitHint = changedBody ? '请先保存草稿' : !hasReportBody ? '请先提炼或编写完整周报正文'
-    : offline ? '提交需要在线连接'
-      : detail?.dirty || detail?.local_only ? '请先同步草稿' : '';
+  const submitHint = submitHintFor({ changedBody, hasReportBody, offline });
 
   const goSection = next => {
     if (next === 'plan' && section !== 'plan') setCheckingPlan(true);
@@ -863,7 +1008,7 @@ function Panel(props) {
   };
   const selectReport = id => {
     if (detail?.id === id) { setCreating(false); return; }
-    if (reportView.current?.changedBody || reportView.current?.changedConflict) {
+    if (reportView.current?.changedBody) {
       setEditGuardNote('当前草稿有未保存修改，请先保存或取消编辑后再切换。');
       return;
     }
@@ -874,14 +1019,14 @@ function Panel(props) {
   };
   const openReport = id => {
     setSection('reports');
-    if (detail?.id === id && (reportView.current?.changedBody || reportView.current?.changedConflict)) return;
+    if (detail?.id === id && reportView.current?.changedBody) return;
     setCreating(false);
     setEditing(false);
     setEditGuardNote('');
     void openDetail(id);
   };
   const openCreateForm = targetPeriod => {
-    if (reportView.current?.changedBody || reportView.current?.changedConflict) {
+    if (reportView.current?.changedBody) {
       setEditGuardNote('当前草稿有未保存修改，请先保存或取消编辑后再新建。');
       return;
     }
@@ -890,6 +1035,34 @@ function Panel(props) {
     setEditGuardNote('');
     setCreating(true);
     setSection('reports');
+  };
+  const appendResponse = (item, text, draft, discard) => {
+    if (busy || reportView.current?.changedBody) return;
+    const next = appendReading(draft ? draft.content : content, item, text);
+    if (!next) {
+      setError('请检查目标正文中是否已有小结或未闭合的代码块。');
+      return;
+    }
+    if (!draft) {
+      setContent(next);
+      discard();
+      openCreateForm();
+      return;
+    }
+    const source = detail.id;
+    const expected = bindingRef.current;
+    if (!expected || draft.status !== 'draft' || !Number.isSafeInteger(draft.revision) || typeof draft.content !== 'string') {
+      setError('请先刷新草稿列表。');
+      return;
+    }
+    return run(() => papi('/reports/' + encodeURIComponent(draft.id) + '/', {
+      method: 'PATCH', body: JSON.stringify({ revision: draft.revision, content: next }),
+    }), async updated => {
+      if (bindingRef.current !== expected) return;
+      discard();
+      if (reportView.current?.id !== source || reportView.current.changedBody) return;
+      await openDetail(updated.id, source, { skipChanged: true, tab: 'report' });
+    });
   };
   const tabs = [['overview', '概览'], ['reports', '科研进展'], ['plan', '计划'], ['feeds', '文献订阅'], ['library', '论文库']];
   const onTabKey = (event, index) => {
@@ -900,20 +1073,22 @@ function Panel(props) {
     event.currentTarget.parentElement?.children[target]?.focus();
   };
 
-  return h(React.Fragment, null,
+  return h(PaperScope, { value: { bindingId: status.bindingId } },
     wrapPage(h(React.Fragment, null,
       h('header', { className: 'aecpt-wb-header' },
         h('div', { style: { minWidth: 0 } },
           h('h1', { className: 'aecpt-wb-title' }, h(AeCptIcon, { size: 19 }), h('span', null, 'AeCpt 科研工作台')),
           h('p', { className: 'aecpt-wb-sub' }, accountLabel(status) + ' · ' + status.serverUrl)),
         h('div', { className: 'aecpt-wb-actions' },
+          h(UpdateNotice, { api }),
           h(ConnectionBadge, { api: papi }),
           sessionId && h('button', {
-            type: 'button', className: 'aecpt-wb-btn', disabled: summaryBusy || compileBusy || busy || !period || changedBody || reportView.current?.changedConflict,
-            onClick: summarize, title: changedBody || reportView.current?.changedConflict
+            type: 'button', className: 'aecpt-wb-btn', disabled: summaryBusy || compileBusy || busy || !period || changedBody,
+            onClick: summarize, title: changedBody
               ? '请先保存当前草稿修改' : `从当前对话提取进展片段并归入 ${period} 本周汇总`,
           }, summaryBusy ? '正在提取…' : '记入本周汇总'),
           h('button', { type: 'button', className: 'aecpt-wb-icon-btn', 'aria-label': '设置', title: '设置', onClick: () => setSettingsOpen(true) }, h(SettingsIcon)))),
+      h(LibraryNotice, { api, t: libraryText }),
       summaryNote && h('div', { className: 'aecpt-wb-notice', role: 'status', style: { marginBottom: 12 } },
         h('span', null, summaryNote)),
       status.authExpired && h('div', { className: 'aecpt-wb-banner', role: 'alert', style: { marginBottom: 12 } },
@@ -925,9 +1100,7 @@ function Panel(props) {
           key, id: `aecpt-tab-${key}`, type: 'button', role: 'tab', className: 'aecpt-wb-tab',
           'aria-selected': section === key, 'aria-controls': `aecpt-panel-${key}`,
           tabIndex: section === key ? 0 : -1, onClick: () => goSection(key), onKeyDown: event => onTabKey(event, index),
-        }, label,
-        key === 'reports' && (status.pendingCount + status.conflictCount) > 0
-          ? h('span', { className: 'aecpt-wb-badge', title: '待处理修改或冲突' }, status.pendingCount + status.conflictCount) : null))),
+        }, label))),
       section === 'overview' && h('div', { id: 'aecpt-panel-overview', role: 'tabpanel', 'aria-labelledby': 'aecpt-tab-overview' },
         h(OverviewPanel, {
           key: status.bindingId || 'overview',
@@ -945,6 +1118,7 @@ function Panel(props) {
         h(LibraryPanel, {
           key: status.bindingId || 'library',
           api: papi, bindingId: status.bindingId, active: section === 'library' && panelActive,
+          sessionId, sendCitation: sendLibraryCitation,
         })),
       h('div', { id: 'aecpt-panel-plan', role: 'tabpanel', 'aria-labelledby': 'aecpt-tab-plan', hidden: section !== 'plan' },
         checkingPlan && h('p', { className: 'aecpt-wb-muted', role: 'status' }, '正在检查工作台连接…'),
@@ -966,10 +1140,7 @@ function Panel(props) {
             h('span', { className: 'aecpt-wb-muted aecpt-wb-toolbar-end' }, '最后同步：' + fmtTime(status.lastSync))),
           offline && h('div', { className: 'aecpt-wb-banner' },
             '离线模式 · 显示本地副本（最后同步：' + fmtTime(status.lastSync) + '）' +
-            (status.pendingCount ? ' · ' + status.pendingCount + ' 条修改待同步' : '') +
-            ' · 草稿可继续编辑，提交需在线'),
-          !offline && status.pendingCount > 0 && h('div', { className: 'aecpt-wb-banner' }, status.pendingCount + ' 条修改待同步'),
-          status.conflictCount > 0 && h('div', { className: 'aecpt-wb-banner' }, status.conflictCount + ' 条进展存在待解决冲突（选中对应周期处理）'),
+            ' · 草稿保存在本机可继续编辑，提交需在线'),
           editGuardNote && h('div', { className: 'aecpt-wb-banner', role: 'status' }, editGuardNote),
           exportPath && h('div', { className: 'aecpt-wb-notice', role: 'status' }, h('span', null, '已导出：' + exportPath)),
 
@@ -1018,8 +1189,8 @@ function Panel(props) {
                     h('strong', null, periodLabel(r)),
                     r.feedback_count > 0 && h('span', { className: 'aecpt-wb-muted' }, `反馈 ${r.feedback_count}`)),
                   h('span', { className: 'aecpt-wb-report-meta' },
-                    h('span', { className: 'aecpt-wb-chip', 'data-tone': r.has_conflict ? 'danger' : (REPORT_TONE[r.status] || '') },
-                      r.status_display + (r.dirty ? ' · 未同步' : '') + (r.has_conflict ? ' · 冲突' : '')),
+                    h('span', { className: 'aecpt-wb-chip', 'data-tone': REPORT_TONE[r.status] || '' },
+                      r.status_display),
                     r.summary_count > 0 && h('span', { className: 'aecpt-wb-muted' },
                       `汇总 ${r.summary_count} 条` + (r.status === 'draft' && r.has_content === false ? ' · 待提炼' : '')),
                     r.project && h('span', { className: 'aecpt-wb-muted' }, r.project.name || r.project))))))),
@@ -1035,18 +1206,18 @@ function Panel(props) {
                         authorName(detail.author) + ' · #' + detail.id + ' · rev' + detail.revision),
                       detail.project && h('p', { className: 'aecpt-wb-muted', style: { marginTop: 2 } }, '项目：' + (detail.project.name || detail.project))),
                     h('div', { className: 'aecpt-wb-toolbar' },
-                      h('span', { className: 'aecpt-wb-chip', 'data-tone': detail.has_conflict ? 'danger' : (REPORT_TONE[detail.status] || '') },
-                        detail.status_display + (detail.dirty ? ' · 未同步' : '')),
-                      ownDraft && !detail.has_conflict && !editing && fragmentCount > 0 && h('button', {
+                      h('span', { className: 'aecpt-wb-chip', 'data-tone': REPORT_TONE[detail.status] || '' },
+                        detail.status_display),
+                      ownDraft && !editing && fragmentCount > 0 && h('button', {
                         type: 'button', className: 'aecpt-wb-btn-ghost', disabled: busy || summaryBusy || compileBusy,
                         title: hasReportBody ? '将已有周报正文与本周所有碎片融合更新' : '一键调用模型将本周所有碎片提炼为完整周报',
                         onClick: () => compileReport(detail.id),
                       }, compileBusy ? '正在提炼…' : (hasReportBody ? 'AI 融合更新' : 'AI 提炼周报')),
-                      ownDraft && !detail.has_conflict && !editing && h('button', {
+                      ownDraft && !editing && h('button', {
                         type: 'button', className: 'aecpt-wb-btn-ghost', disabled: busy || summaryBusy || compileBusy,
                         onClick: () => { setReportTab('report'); setEditContent(detail.content || ''); setEditing(true); setEditGuardNote(''); },
                       }, '编辑'),
-                      ownDraft && !detail.has_conflict && !editing && h('button', {
+                      ownDraft && !editing && h('button', {
                         type: 'button', className: 'aecpt-wb-btn', disabled: busy || summaryBusy || compileBusy || Boolean(submitHint),
                         title: submitHint || '提交给导师审阅（提交后锁定）',
                         onClick: () => submitReport(detail.id),
@@ -1066,23 +1237,8 @@ function Panel(props) {
                       onClick: () => setReportTab('fragments'),
                     }, `本周汇总 (${fragmentCount})`)),
 
-                  ownDraft && !detail.has_conflict && !editing && submitHint && reportTab === 'report'
+                  ownDraft && !editing && submitHint
                     && h('p', { className: 'aecpt-wb-muted', role: 'status', style: { marginBottom: 8 } }, submitHint),
-
-                  ownDraft && detail.has_conflict && detail.conflict && h('div', { className: 'aecpt-wb-banner', style: { marginBottom: 12 } },
-                    h('strong', null, '同步冲突：本地修改与服务器更新重叠'),
-                    h('div', { className: 'aecpt-wb-conflict-cols' },
-                      h('div', null, h('p', { className: 'aecpt-wb-muted' }, '服务器版本'), h('div', { className: 'aecpt-wb-pre' }, detail.conflict.server)),
-                      h('div', null, h('p', { className: 'aecpt-wb-muted' }, '本地版本'), h('div', { className: 'aecpt-wb-pre' }, detail.conflict.local))),
-                    h('p', { className: 'aecpt-wb-muted', style: { marginTop: 6 } }, '合并结果（含冲突标记，可手工编辑后保存）：'),
-                    h('textarea', {
-                      className: 'aecpt-wb-input', style: { minHeight: 100, marginTop: 4 },
-                      value: conflictText, onChange: e => setConflictText(e.target.value), disabled: summaryBusy || compileBusy,
-                    }),
-                    h('div', { className: 'aecpt-wb-toolbar', style: { marginTop: 8 } },
-                      h('button', { type: 'button', className: 'aecpt-wb-btn-ghost', disabled: busy || summaryBusy || compileBusy, onClick: () => resolve(detail.id, 'local') }, '保留本地'),
-                      h('button', { type: 'button', className: 'aecpt-wb-btn-ghost', disabled: busy || summaryBusy || compileBusy, onClick: () => resolve(detail.id, 'server') }, '保留服务器'),
-                      h('button', { type: 'button', className: 'aecpt-wb-btn', disabled: busy || summaryBusy || compileBusy, onClick: () => resolve(detail.id, 'custom') }, '保存编辑后的合并结果'))),
 
                   reportTab === 'fragments' && !editing
                     ? h(WeeklyFragmentsView, {
@@ -1094,7 +1250,7 @@ function Panel(props) {
                       onAddManual: text => addManualFragment(detail.period, text),
                       onRemove: recordId => removeFragment(detail.id, recordId),
                     })
-                    : ownDraft && !detail.has_conflict && editing
+                    : ownDraft && editing
                       ? h('div', { className: 'aecpt-wb-report-body' },
                         h(ReportEditor, { key: detail.id, label: '进展正文', value: editContent, onChange: setEditContent, disabled: busy || summaryBusy || compileBusy }),
                         h('div', { className: 'aecpt-wb-toolbar', style: { marginTop: 10 } },
@@ -1103,7 +1259,7 @@ function Panel(props) {
                             type: 'button', className: 'aecpt-wb-btn-ghost', disabled: busy || summaryBusy || compileBusy,
                             onClick: () => { setEditContent(detail.content || ''); setEditing(false); setEditGuardNote(''); },
                           }, '取消编辑')))
-                      : !detail.has_conflict && h('div', { className: 'aecpt-wb-report-body' },
+                      : h('div', { className: 'aecpt-wb-report-body' },
                         ownDraft && detail.can_undo_compile && h('div', { className: 'aecpt-wb-notice', style: { marginBottom: 10 } },
                           h('span', null, `已由 AI 提炼生成完整周报${detail.last_compiled_model ? `（${detail.last_compiled_model}）` : ''}`),
                           h('button', {
@@ -1138,7 +1294,9 @@ function Panel(props) {
 
                   (detail.feedback || []).map(f => h('div', { key: f.id, className: 'aecpt-wb-feedback' },
                     h('p', { className: 'aecpt-wb-muted', style: { marginBottom: 4 } }, '导师反馈 · ' + authorName(f.author) + ' · ' + fmtTime(f.created_at)),
-                    h('div', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, f.content)))))))))),
+                    h(ReportMarkdown, { value: f.content }),
+                    h(ReadingResponse, { source: detail, feedback: f, reports, username: status.username, busy,
+                      bindingId: status.bindingId, draftsByPaper: readingDrafts.current, onAppend: appendResponse })))))))))),
     settingsOpen && h(SettingsModal, { status, api: papi, onClose: () => setSettingsOpen(false), onDone: () => { setSettingsOpen(false); refresh(); } }),
     guide && h(GuideModal, {
       account: { ...status, authExpired: Boolean(status.authExpired) },
@@ -1192,24 +1350,7 @@ function WorkbenchUtility({ sessionId }) {
         top: rect.bottom + 8,
         right: Math.max(8, Math.min(window.innerWidth - rect.right, window.innerWidth - 468)),
       },
-    }, h(SessionPopover, { sessionId, active: open, api, GuideModal, accountLabel })));
-}
-
-/** Pure geometric AeCpt student mark (Aesthetic ∩ Computing dual-ring + spark). */
-function AeCptIcon({ size = 18 }) {
-  return h('svg', {
-    viewBox: '0 0 24 24', width: size, height: size, 'aria-hidden': true,
-    fill: 'none', stroke: 'currentColor', strokeWidth: '1.6',
-    strokeLinecap: 'round', strokeLinejoin: 'round',
-    style: { flexShrink: 0, display: 'block' },
-  },
-    h('circle', { cx: '9.2', cy: '12', r: '5.6' }),
-    h('circle', { cx: '14.8', cy: '12', r: '5.6' }),
-    h('path', {
-      d: 'M12 9.8l.5 1.7 1.7.5-1.7.5-.5 1.7-.5-1.7-1.7-.5 1.7-.5.5-1.7Z',
-      fill: 'currentColor', stroke: 'none',
-    }),
-  );
+    }, h(SessionPopover, { sessionId, active: open, api, GuideModal, accountLabel, onPaperOpen: () => setOpen(false) })));
 }
 
 /** Global panel icon for the sidebar panel list (the plugin bar). */
@@ -1217,15 +1358,7 @@ function PanelIcon({ size = 18 } = {}) {
   return h(AeCptIcon, { size });
 }
 
-function MainPanelEntry(props) {
-  return h(Panel, { ...props, surface: 'main' });
-}
-
-function ConfigPanelEntry(props) {
-  return h(Panel, { ...props, surface: 'embedded' });
-}
-
-export const inject = ['slots'];
+export const inject = ['slots', 'sessions'];
 
 export function apply(ctx) {
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
@@ -1234,17 +1367,25 @@ export function apply(ctx) {
     order: 46,
     label: 'AeCpt 科研工作台',
   }, PanelIcon));
+  // Forward the sessions service so a Session-bound panel can send citations
+  // (M2); ctx.sessions is undefined on runtimes without it, and the panel then
+  // falls back to copying.
   ctx.slots.inject('main', () => ctx.slots.register({
     name: 'main',
     key: 'aecpt',
-  }, MainPanelEntry));
+  }, props => h(Panel, { ...props, surface: 'main', sessions: ctx.sessions })));
   ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
     name: 'plugins.row.config',
     key: 'dsh-aecpt#dsh-aecpt',
-  }, ConfigPanelEntry));
+  }, props => h(Panel, { ...props, surface: 'embedded', sessions: ctx.sessions })));
   ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
     name: 'conversation.session.header.utilities',
     id: 'aecpt-workbench',
     order: -5,
   }, WorkbenchUtility));
+  // Independent「AeCpt 文献库」right-sidebar tab (official two-stage public path).
+  // Optional: profiles without the right-sidebar tab registry keep the workbench
+  // panel above and simply skip this surface.
+  registerLibrarySidebar(ctx);
+  registerPaperReader(ctx);
 }

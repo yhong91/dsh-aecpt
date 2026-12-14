@@ -6,16 +6,23 @@
 
 ---
 
+## 公用论文库联动
+
+本版工作台在加载和升级后通过 DSH 插件管理器检查 `dsh-aecpt-library`。缺失时自动安装 `0.1.0`，后续仅自动更新到兼容且未弃用的 `0.1.x` 正式版 `latest`。同一 DSH 配置内的师生工作台共用一份安装。已禁用或本地链接的插件保持原样。离线时仍可使用工作台，恢复联网后点「重新检查论文库」。
+
+周报中用「复制引用块」。新版可点开论文，旧版 Markdown 预览显示文献编号和题名。发到纯文字聊天或邮件时可选「复制纯文本」，该选项不携带版本信息，也不用于荐读跟进。
+
 ## 核心功能
 
 - **概览（Overview）**：一屏掌握当前教学周进展、最近导师反馈、本周 7 天计划日历条与未读文献订阅。
-- **教学周科研进展（两层结构 + 离线优先）**：
+- **教学周科研进展（两层结构 + 本机草稿）**：
   - **碎片收集**：在任意 DSH 对话右上角点击「**进展总结**」，可勾选当前会话前序或工作区过往片段作为承接脉络，一键提取进展片段归入当前教学周的「本周汇总」池；支持手动补记与删除回滚。
-  - **一键提炼周报**：在工作台「科研进展」中一键将本周所有碎片提炼为结构化完整周报（已有正文时自动进入**增量融合**模式，尊重你手工修改与删减，不复原旧试错），支持一键撤销、Markdown + KaTeX 公式编辑、离线草稿三路合并（diff3）同步与导出。
-  - **提交与反馈**：提交后锁定周报并查看导师反馈。
+  - **一键提炼周报**：在工作台「科研进展」中一键将本周所有碎片提炼为结构化完整周报（已有正文时自动进入**增量融合**模式，尊重你手工修改与删减，不复原旧试错），支持一键撤销、Markdown + KaTeX 公式编辑与导出。新建、编辑、补记、提炼/撤销**全部只写本机** `~/.aecpt/dsh/`，断网可继续工作；服务器只接收正式提交。
+  - **提交与反馈**：「提交进展」把当前正文与全部过程片段一次性原子提交（`POST /api/v1/reports/submit/`），服务器确认完整详情后才替换本机草稿；未收到确认（断网/响应丢失）草稿原样保留可重试。若该教学周服务器已有不同内容的提交（`409 report_submission_conflict`），列表会自动刷新显示服务器已提交版本，**本机草稿仍保留**，提示你核对后决定保留草稿或以已提交版本为准。提交后锁定周报并查看导师反馈。
+- **插件新版本提醒**：工作台头部在 DSH 插件管理提供更新的稳定版本时显示「**新版本 ↑ vX**」按钮；点击后展示当前/新版本与更新说明，**只有明确点「立即更新」才执行安装**。更新中可「**后台继续并关闭**」（安装不中止，头部保留状态）；完成后提示是否需要重启 DSH（需重启时显示「vX 待重启」，不再重复提供更新）；失败时保留可读错误，重试自动采用重新检查后的新版本。版本检查在打开面板、每小时及每次弹窗关闭/更新后自动重查，按钮不会陈旧。本地链接（path/linked）安装、注册表不可达或旧版 DSH 时安静不显示，不阻塞任何工作。
 - **个人计划与选择性共享**：支持「清单」与「月历」双视图，可关联科研/毕设项目；默认完全私密，仅在你预览确认后向指定导师分享当前快照，后续编辑仍保持私密，可随时撤回共享。
 - **本机文献订阅**：支持期刊 RSS/Atom、arXiv 分类预设/自定义检索与研究博客；数据保存在本机 `~/.aecpt/dsh/`，不上传服务器。
-- **课题组公用论文库**：支持 DOI / arXiv 自动解析元数据、arXiv 自动下载或本地上传 PDF（≤50 MB）、投稿经导师审核后全组共享、全文关键词/标签检索、PDF 下载与多选导出 BibTeX。
+- **课题组公用论文库**：支持 DOI / arXiv 自动解析元数据、arXiv 自动下载或本地上传 PDF（≤50 MB）、投稿经导师审核后全组共享、全文关键词/标签检索、PDF 下载与多选导出 BibTeX。每篇论文与多选结果可「**引用到对话**」（含作者/年份/标题/出处与 DOI/arXiv/链接，仅在明确点击时发进当前会话；无会话时回退「复制引用」，发送失败如实提示并改为复制），BibTeX 复制/导出保持独立。右侧边栏另有独立的 **AeCpt 文献库** 标签页，复用同一面板与连接状态，可独立打开并随会话保持挂载。
 - **内置 Agent 工具（渐进式）**：对话中只注册一个 `aecpt` 工具，`action: "find"` 列出操作、`action: "call"` 执行；完整参数与流程由按需加载的 `aecpt` Skill 提供，不再一次性暴露八个工具。
 
 ---
@@ -24,7 +31,7 @@
 
 ### 环境要求
 
-- DeepSeek Harness（DSH）`0.2.2-rc.5` 及以上（`^0.2.2-rc.5 || ^0.2.3-alpha.2`；桌面端稳定通道当前为 `0.2.2-rc.5`，可直接使用）
+- DeepSeek Harness（DSH）`>=0.2.2-rc.5`。已在 `0.2.2-rc.5`、`0.2.3-alpha.2`、`0.3.0-rc.1` 和 `0.3.0-rc.2` 做隔离测试。未设置版本上限。升级到其他版本时请核对连接、工作台和会话功能。公用论文库另需 DSH `>=0.2.3-alpha.2`。
 - Node.js `>= 20`（用于构建客户端与运行本地测试）
 
 ### 1. 安装插件
@@ -81,9 +88,9 @@ npm run build
 | `aecpt_me` | 查询当前身份与上下文 | 返回 `id`、`username`、`full_name`、`student_number`、`is_student`、`current_period`（当前教学周）与可见 `projects` 列表 |
 | `aecpt_authorize` / `aecpt_authorize_complete` | 发起/完成 OAuth PKCE 浏览器授权 | 仅走浏览器授权码，不接触密码 |
 | `aecpt_logout` | 断开当前绑定 | 先尽力吊销服务端令牌，再清除本机凭据 |
-| `aecpt_report` | 科研进展与教学周碎片 | `list` / `detail` / `create` / `edit`（需传整数 `revision`） / `submit` / `summaries`（查看本周碎片） / `add_summary`（追加手动碎片） / `periods`（查询教学周） |
+| `aecpt_report` | 科研进展与教学周碎片 | `list` / `detail` / `create` / `edit`（本机草稿，可选 `revision` 并发检查） / `submit`（原子提交） / `summaries`（查看本周碎片） / `add_summary`（追加手动碎片） / `periods`（查询教学周）；`id` 为字符串：本地草稿 `local-…` 或服务器数字 id |
 | `aecpt_plan` | 个人计划与项目列表 | `list`（支持 `open`/`done`/`all`） / `create` / `update` / `projects`（可见项目）；分享给导师保留在 UI 人工确认 |
-| `aecpt_library` | 课题组公用论文库 | `search` / `get` / `mine` / `resolve`（DOI/arXiv 解析） / `submit` / `download`（PDF 落盘 `~/.aecpt/library/` 供 Agent 阅读） / `export`（BibTeX） |
+| `aecpt_library` | 课题组公用论文库 | `search` / `get` / `mine` / `resolve`（DOI/arXiv 解析） / `submit` / `download`（PDF 落盘 `~/.aecpt/library/` 供 Agent 阅读） / `export`（BibTeX） / `cite`（ids 或 q/tag，返回引用文本 + BibTeX，可选 `style` plain/markdown，不写文件） |
 | `aecpt_feeds` | 本机文献订阅 | `list` / `sources` / `add` / `remove` / `refresh` / `read` |
 
 ---
@@ -101,12 +108,18 @@ dsh-aecpt/
 │   │   ├── index.js           # Host 入口：/aecpt-api 代理、LLM 总结/提炼编排、1 个渐进式 Agent 工具 + 1 个 Skill
 │   │   ├── prompts.js         # AI 系统提示词与构建器（支持 ~/.aecpt/dsh/prompts.json 覆写）
 │   │   ├── binding.js         # OAuth 2.0 PKCE 授权、令牌换取与 DSH 凭据库读写
-│   │   ├── store.js           # 本机离线草稿库、summary_records 同步队列与缓存隔离（~/.aecpt/dsh/）
-│   │   ├── diff3.js           # 离线草稿冲突三路合并算法
+│   │   ├── store.js           # 本机草稿库（local-… id）、过程碎片、会话进度点与已提交副本缓存（~/.aecpt/dsh/）
+│   │   ├── server-headers.js  # 包名/版本读取与 X-Aecpt-Student-Plugin-Version 认证请求头
+│   │   ├── plugin-update.js   # DSH 原生 pluginManager 版本检查与显式确认后的自更新
+│   │   ├── diff3.js           # 三路合并算法（保留的通用模块，已不在草稿同步路径上）
 │   │   ├── feeds.js           # 零依赖 RSS/Atom/arXiv 抓取与 SSRF 公网主机校验
-│   │   └── library.js         # DOI/arXiv 元数据解析、multipart PDF 上传与流式下载
+│   │   ├── library.js         # DOI/arXiv 元数据解析、multipart PDF 上传与流式下载
+│   │   └── citation.js        # 纯引用格式化与 scope->conversation.send 发送缝（Host/浏览器共用，可无 DOM 单测）
 │   └── client/                # 浏览器侧（esbuild 打包为 dist/client.js）
 │       ├── client.js          # 前端主入口：工作台壳、科研进展主从视图、弹窗与侧栏/顶栏图标
+│       ├── api.js             # 同源 Host 代理调用（面板标记 + binding 回显），各面板 surface 共用
+│       ├── brand.js           # AeCpt 双环标记与文献库书本图标（继承主题 currentColor）
+│       ├── panel-logic.js     # 纯函数面板逻辑（更新入口状态机、提交冲突提示、提交禁用原因），可无 DOM 单测
 │       ├── session-popover.js # 对话右上角「进展总结」浮层（前序片段勾选 + 立即提取）
 │       ├── overview-panel.js  # 「概览」首页卡片与 7 天计划日历条
 │       ├── report-fragments.js# 「本周汇总」碎片列表、手动补记与一键提炼控件
@@ -114,7 +127,8 @@ dsh-aecpt/
 │       ├── report-math.js     # 公式预处理（配 report-markdown.js）
 │       ├── plan-panel.js      # 「计划」清单 / 月历视图与导师分享抽屉
 │       ├── feeds-panel.js     # 「文献订阅」界面
-│       ├── library-panel.js   # 「论文库」公用库 / 我的投稿 / 提交论文三视图
+│       ├── library-panel.js   # 「论文库」公用库 / 我的投稿 / 提交论文三视图（含引用到对话/复制引用）
+│       ├── library-sidebar.js # 独立右栏「AeCpt 文献库」标签页（官方两阶段注册，复用 LibraryPanel）
 │       ├── workbench.css      # 工作台主样式（全量使用 DSH 主题 CSS 变量，零硬编码色值）
 │       ├── plan-panel.css     # 计划视图样式（与 workbench.css 共用统一设计令牌）
 │       └── report-markdown.css# Markdown 渲染样式
@@ -124,7 +138,7 @@ dsh-aecpt/
 ├── icon.svg                   # 插件图标（几何双环 + 中心火花标记）
 ├── locale/                    # 插件元信息多语言（zh/en，详情页标题与描述）
 ├── licenses/                  # 第三方依赖许可声明源文件
-├── tests/                     # Node 原生单元测试（npm test，44 项）
+├── tests/                     # Node 原生单元测试（npm test，87 项）
 ├── .github/workflows/         # CI 与 npm 自动发布工作流
 └── docs/
     ├── DETAIL.md              # DSH 插件详情页说明
@@ -140,9 +154,14 @@ npm run build
 # 运行全量单元测试（无须连接线上服务器，内置 mock 上游）
 npm test
 
+# 针对指定 DSH 安装运行隔离兼容测试（缺少目标目录会明确报错）
+npm run test:compat -- <DSH CLI 包目录>
+
 # 检查打包产物文件清单
 npm pack --dry-run
 ```
+
+`test:compat` 使用目标安装的 `evaluatePluginCompatibility` 和独立 Cordis 上下文检查版本边界、工具/技能、只读与拒绝路径、卸载及客户端降级；桌面版可传 `DSH_INSTALL_DIR`。
 
 ### 客制化约定建议
 

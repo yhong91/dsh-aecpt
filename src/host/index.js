@@ -30,14 +30,14 @@ function assertOperationArguments(name, schema, args) {
   for (const [key, value] of Object.entries(args)) {
     const property = properties[key]
     if (!property) continue
-    const type = property.type
-    const fail = () => { throw new Error(`${name}.${key} 应为 ${type}`) }
-    if (type === 'string' && typeof value !== 'string') fail()
-    if (type === 'integer' && !Number.isInteger(value)) fail()
-    if (type === 'number' && typeof value !== 'number') fail()
-    if (type === 'boolean' && typeof value !== 'boolean') fail()
-    if (type === 'array' && !Array.isArray(value)) fail()
-    if (type === 'object' && (typeof value !== 'object' || value === null || Array.isArray(value))) fail()
+    const types = Array.isArray(property.type) ? property.type : [property.type]
+    const matches = types.some(type => {
+      if (type === 'integer') return Number.isInteger(value)
+      if (type === 'array') return Array.isArray(value)
+      if (type === 'object') return value !== null && typeof value === 'object' && !Array.isArray(value)
+      return !type || typeof value === type
+    })
+    if (!matches) throw new Error(`${name}.${key} 应为 ${types.join(' 或 ')}`)
   }
 }
 
@@ -47,7 +47,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { basename } from 'node:path'
 import {
   syncNow, loadStore, listPayloads, createDraft, editDraft, reportDetail,
-  resolveConflict, exportMarkdown, exportToFile, serverFetch, submitReport,
+  findReport, isOwnReport, exportMarkdown, exportToFile, serverFetch, submitReport,
   loadSummaryCheckpoint, listAccountSummaryFragments, findSummaryRecordsByIds,
   sessionSummaries, rememberCurrentPeriod, fallbackCurrentPeriod,
   saveReportSummary, addManualSummary, removeReportSummary,
@@ -61,15 +61,20 @@ import {
   PAPER_STATUS, SUBMIT_BODY_LIMIT, resolveIdentifier, prepareSubmission, submitPaper, streamPaperPdf,
   submissionMetadata, downloadArxivPdf, readLocalPdf, downloadPaperPdf, writeBibFile, paperLine, paperDetail,
 } from './library.js'
+import { formatCitations } from './citation.js'
+import { paperExamples } from './paper-ref.js'
 import {
   DEFAULT_SERVER_URL, ProxyError, normalizeBase, parseServerInput, resolveServerBase,
-  parseBody, apiError,
+  apiError,
   pkcePair, authorizeUrl, buildEntryAuthUrl, createAuthSession, pollAuthSession,
   exchangeAndMint, fetchProfile, revokeToken,
   bindingFromPayload, sameAccount, describeAccount, readBinding,
   deleteBindingRecords, changeBinding, previousAccount, commitBinding, commitFromTool,
   upgradeLegacyBinding,
 } from './binding.js'
+import { bearerHeaders, PLUGIN_NAME, PLUGIN_VERSION } from './server-headers.js'
+import { libraryDependency } from './library-dependency.js'
+import { pluginVersionPayload, runPluginUpdate } from './plugin-update.js'
 import {
   fmtUtc8Date, fmtUtc8Time, loadCustomPrompts, buildFragmentPrompt, buildCompilePrompt,
 } from './prompts.js'
@@ -348,7 +353,7 @@ async function resolveAutoPeriod(binding) {
       const current = res.data.current || res.data.weeks?.[0]
       if (current?.period) {
         const info = { period: current.period, label: current.label || current.period }
-        rememberCurrentPeriod(binding, info)
+        await rememberCurrentPeriod(binding, info)
         return info
       }
     }
@@ -385,7 +390,7 @@ async function statusPayload(ctx, config) {
     const knownServer = normalizeBase(config?.serverUrl || cached?.serverUrl || DEFAULT_SERVER_URL)
     return {
       connected: false, username: '', serverUrl: knownServer,
-      online: false, lastSync: null, pendingCount: 0, conflictCount: 0,
+      online: false, lastSync: null, draftCount: 0,
       cachedAccount: cached ? describeAccount(cached) : null,
     }
   }
@@ -401,9 +406,7 @@ async function statusPayload(ctx, config) {
     lastSync: store.lastSync,
     lastError: store.lastError,
     authExpired: Boolean(store.authExpired),
-    pendingCount: store.pending.length,
-    conflictCount: Object.values(store.reports).filter(r => r.conflict).length,
-    unsubmittedSummaries: localWorkSummary(binding).unsubmittedSummaries,
+    ...localWorkSummary(binding, store),
   }
 }
 
@@ -412,7 +415,7 @@ async function statusPayload(ctx, config) {
  * reaches the browser, and no CORS is needed. Every request carries the
  * client marker header (a plain cross-site form cannot set it); requests
  * past authorization also echo the current binding id. */
-function makeProxy(ctx, config) {
+function makeProxy(ctx, config, dependency) {
   return async (req, res) => {
     const send = (status, obj) => {
       res.writeHead(status, {
@@ -525,6 +528,21 @@ function makeProxy(ctx, config) {
         throw new ProxyError(400, 'invalid_choice', 'choice 应为 switch 或 cancel')
       }
 
+      // Plugin self-update through the DSH-native plugin manager. These routes
+      // act on the plugin itself, not on an account, so they work before any
+      // server connection. The update runs only after the panel's explicit
+      // confirmation dialog posts the recommended version.
+      if (sub === '/library-dependency' && method === 'GET') return send(200, dependency.status())
+      if (sub === '/library-dependency/retry' && method === 'POST') return send(200, dependency.retry())
+      if (sub === '/plugin-version' && method === 'GET') {
+        return send(200, await pluginVersionPayload(ctx))
+      }
+      if (sub === '/plugin-update' && method === 'POST') {
+        const body = await readJsonBody(req)
+        const result = await runPluginUpdate(ctx, body.version)
+        return send(result.status, result.payload)
+      }
+
       const binding = await readBinding(ctx, config)
       if (!binding) throw new ProxyError(401, 'not_connected', '尚未连接工作台')
       if (req.headers['x-aecpt-binding'] !== binding.bindingId) {
@@ -534,9 +552,9 @@ function makeProxy(ctx, config) {
       if (sub === '/disconnect' && method === 'POST') {
         const body = await readJsonBody(req)
         const work = localWorkSummary(binding)
-        const unsynced = work.pendingCount + work.conflictCount + work.unsubmittedSummaries
-        if (body.clearCache === true && unsynced > 0 && body.discardLocal !== true) {
-          throw new ProxyError(409, 'unsynced_local_work', '本机还有未同步的内容', { work })
+        const hasDrafts = work.draftCount > 0
+        if (body.clearCache === true && hasDrafts && body.discardLocal !== true) {
+          throw new ProxyError(409, 'unsynced_local_work', '本机还有未提交的草稿', { work })
         }
         await changeBinding(async () => {
           const current = await readBinding(ctx, config)
@@ -606,7 +624,7 @@ function makeProxy(ctx, config) {
         if (!sessionId) {
           return send(400, { error: { code: 'invalid_summary_request', detail: '缺少 sessionId' } })
         }
-        const [, autoPeriod] = await Promise.all([syncNow(binding), resolveAutoPeriod(binding)])
+        const autoPeriod = await resolveAutoPeriod(binding)
         const session = ctx.get('sessions')?.get?.(sessionId)
         const cwd = sessionCwd(session)
         const checkpoint = loadSummaryCheckpoint(binding, sessionId)
@@ -765,17 +783,13 @@ function makeProxy(ctx, config) {
       if (compileMatch && method === 'POST') {
         const id = compileMatch[1]
         const body = await readJsonBody(req)
-        const store = await syncNow(binding)
-        const entry = store.reports[id] ?? Object.values(store.reports).find(report => report.localId === id)
-        if (!entry || entry.payload.author?.username !== binding.username) {
+        const entry = findReport(loadStore(binding), id)
+        if (!isOwnReport(entry?.payload, binding)) {
           return send(404, { error: { code: 'report_not_found', detail: '无此个人进展' } })
         }
         const currentDetail = reportDetail(entry)
         if (currentDetail.status !== 'draft') {
           return send(409, { error: { code: 'report_submitted', detail: '已提交的进展不能重新提炼' } })
-        }
-        if (currentDetail.has_conflict) {
-          return send(409, { error: { code: 'report_conflict', detail: '该草稿有待解决冲突，请先处理' } })
         }
         const records = currentDetail.summary_records ?? []
         if (!records.length) {
@@ -818,6 +832,7 @@ function makeProxy(ctx, config) {
         const saved = await saveCompiledReport(binding, String(entry.payload.id), {
           content: compiled,
           recordIds: records.map(rec => rec.id),
+          expectedRevision: currentDetail.revision,
           provider: generated.provider,
           model: generated.model,
         })
@@ -836,10 +851,23 @@ function makeProxy(ctx, config) {
         return send(result.status, result.payload)
       }
 
-      // Local-first report routes (offline-capable reads, queued draft writes).
+      if (sub === '/academic-periods/' && method === 'GET') {
+        try {
+          const result = await serverFetch(binding, '/academic-periods/', { signal: AbortSignal.timeout(5_000) })
+          if (result.ok) {
+            const current = result.data?.current || result.data?.weeks?.[0]
+            if (current?.period) await rememberCurrentPeriod(binding, current)
+            return send(200, result.data)
+          }
+        } catch { /* Keep the cached teaching week available offline. */ }
+        const current = fallbackCurrentPeriod(binding)
+        return send(200, { current, weeks: current ? [current] : [] })
+      }
+
+      // Draft operations use the local store. An explicit refresh pulls submitted reports.
       if (sub === '/reports/' && method === 'GET') {
-        const store = await syncNow(binding)
-        return send(200, listPayloads(store).filter(report => report.author?.username === binding.username))
+        const store = url.searchParams.get('local') === '1' ? loadStore(binding) : await syncNow(binding)
+        return send(200, listPayloads(store).filter(report => isOwnReport(report, binding)))
       }
       if (sub === '/reports/' && method === 'POST') {
         const result = await createDraft(binding, await readJsonBody(req))
@@ -849,46 +877,33 @@ function makeProxy(ctx, config) {
         const store = await syncNow(binding)
         return send(200, {
           online: store.online, lastSync: store.lastSync,
-          pendingCount: store.pending.length, lastError: store.lastError,
+          lastError: store.lastError,
         })
       }
       if (sub === '/export' && method === 'GET') {
         const store = await syncNow(binding)
         const ownReports = { ...store, reports: Object.fromEntries(
-          Object.entries(store.reports).filter(([, entry]) => entry.payload.author?.username === binding.username),
+          Object.entries(store.reports).filter(([, entry]) => isOwnReport(entry.payload, binding)),
         ) }
         const path = exportToFile(ownReports)
         return send(200, { path, bytes: Buffer.byteLength(exportMarkdown(ownReports)) })
       }
       const detail = sub.match(/^\/reports\/([^/]+)\/$/)
       if (detail && method === 'GET') {
-        const store = await syncNow(binding)
-        const id = detail[1]
-        const entry = store.reports[id] ?? Object.values(store.reports).find(report => report.localId === id)
-        if (!entry || entry.payload.author?.username !== binding.username) {
+        const entry = findReport(loadStore(binding), detail[1])
+        if (!isOwnReport(entry?.payload, binding)) {
           return send(404, { error: { code: 'report_not_found', detail: '无此个人进展' } })
         }
         return send(200, reportDetail(entry))
       }
       if (detail && method === 'PATCH') {
-        const entry = loadStore(binding).reports[detail[1]]
-        if (entry?.payload.author?.username !== binding.username) {
-          return send(404, { error: { code: 'report_not_found', detail: '无此个人进展' } })
-        }
         const body = await readJsonBody(req)
-        const result = await editDraft(binding, detail[1], body.content ?? '')
+        const result = await editDraft(binding, detail[1], body.content ?? '', { expectedRevision: body.revision })
         return send(result.status, result.payload)
       }
-      const action = sub.match(/^\/reports\/([^/]+)\/(submit|resolve)\/$/)
-      if (action && method === 'POST') {
-        const [, id, kind] = action
-        const entry = loadStore(binding).reports[id]
-        if (entry?.payload.author?.username !== binding.username) {
-          return send(404, { error: { code: 'report_not_found', detail: '无此个人进展' } })
-        }
-        const result = kind === 'resolve'
-          ? await resolveConflict(binding, id, await readJsonBody(req))
-          : await submitReport(binding, id)
+      const submission = sub.match(/^\/reports\/([^/]+)\/submit\/$/)
+      if (submission && method === 'POST') {
+        const result = await submitReport(binding, submission[1])
         return send(result.status, result.payload)
       }
 
@@ -904,7 +919,7 @@ function makeProxy(ctx, config) {
       }
 
       if (!forwardAllowed(method, sub)) throw new ProxyError(404, 'not_found', '无此工作台接口')
-      const headers = { Authorization: `Bearer ${binding.token}`, Accept: 'application/json' }
+      const headers = { ...bearerHeaders(binding.token), Accept: 'application/json' }
       let body
       if (method === 'POST' || method === 'PATCH') {
         headers['Content-Type'] = 'application/json'
@@ -1018,21 +1033,15 @@ const splitList = text => [...new Set(String(text ?? '').split(/[,，、;；]/).
 async function api(ctx, config, { method, path, body, signal }) {
   const binding = await readBinding(ctx, config)
   if (!binding) throw new Error('尚未连接 aecpt 服务器：先调用 aecpt_authorize')
-  const headers = { Accept: 'application/json', Authorization: `Bearer ${binding.token}` }
-  if (body !== undefined) headers['Content-Type'] = 'application/json'
-  const res = await fetch(binding.serverUrl + path, {
-    method,
-    headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-    signal,
+  const result = await serverFetch(binding, path.slice('/api/v1'.length), {
+    method, body: body !== undefined ? JSON.stringify(body) : undefined, signal,
   })
-  const { data, text } = await parseBody(res)
-  if (!res.ok) throw apiError(res, data, text)
-  return data
+  if (!result.ok) throw apiError(result, result.data, result.text)
+  return result.data
 }
 
 const REPORT_SUMMARY_FIELDS = {
-  id: { type: 'integer' },
+  id: { type: 'string' },
   period: { type: 'string' },
   period_label: { type: 'string' },
   status: { type: 'string' },
@@ -1045,13 +1054,13 @@ const REPORT_SUMMARY_FIELDS = {
 
 function summarize(report) {
   return {
-    id: report.id,
+    id: String(report.id),
     period: report.period,
     period_label: report.period_label || report.period,
     status: report.status,
     status_display: report.status_display,
     author: report.author?.full_name || report.author?.username || '',
-    project: report.project?.name || '',
+    project: report.project?.name || (report.project?.id ? `#${report.project.id}` : ''),
     revision: report.revision,
     feedback_count: report.feedback_count ?? 0,
   }
@@ -1105,13 +1114,16 @@ function renderReportValue(value) {
 }
 
 export async function apply(ctx, config) {
+  const dependency = libraryDependency(ctx, `${PLUGIN_NAME}@${PLUGIN_VERSION}`)
+  ctx.effect(() => dependency.start())
   // Same-origin API proxy for the Client panel (token stays in the Host).
   const webServer = ctx.get('webServer')
   if (webServer) {
     ctx.effect(() => webServer.register({
       kind: 'prefix',
       path: '/aecpt-api',
-      handler: makeProxy(ctx, config),
+      auth: 'required',
+      handler: makeProxy(ctx, config, dependency),
     }))
   }
 
@@ -1366,7 +1378,9 @@ export async function apply(ctx, config) {
       + 'metadata preview via Crossref or arXiv), submit (identifier or title, optional pdfPath to a local PDF; '
       + 'arXiv papers auto-download their PDF when pdfPath is omitted, DOI papers require pdfPath; optional tags, note), '
       + 'download (id -> saves the PDF under ~/.aecpt/library/ and returns the absolute path so you can read it), '
-      + 'export (BibTeX for ids or a q/tag search; optional path writes a .bib file inside the home directory). '
+      + 'export (BibTeX for ids or a q/tag search; optional path writes a .bib file inside the home directory), '
+      + 'cite (formatted citation(s) + BibTeX for ids or a q/tag search, returned as text only — never writes a file; '
+      + 'optional style plain|markdown). '
       + 'Student submissions only enter the shared library after a supervisor approves them; '
       + 'review and deletion are not available through this tool.',
     parameters: {
@@ -1376,19 +1390,20 @@ export async function apply(ctx, config) {
       properties: {
         action: {
           type: 'string',
-          enum: ['search', 'get', 'mine', 'resolve', 'submit', 'download', 'export'],
+          enum: ['search', 'get', 'mine', 'resolve', 'submit', 'download', 'export', 'cite'],
           description: 'Which operation to run.',
         },
-        q: { type: 'string', description: 'Search words for search/export (all must match title, authors, venue, DOI, arXiv id, abstract or tags).' },
-        tag: { type: 'string', description: 'Exact tag filter for search/export.' },
+        q: { type: 'string', description: 'Search words for search/export/cite (all must match title, authors, venue, DOI, arXiv id, abstract or tags).' },
+        tag: { type: 'string', description: 'Exact tag filter for search/export/cite.' },
         id: { type: 'integer', description: 'Paper id for get/download.' },
-        ids: { type: 'string', description: 'Comma-separated paper ids for export.' },
+        ids: { type: 'string', description: 'Comma-separated paper ids for export/cite (cite: at most 20).' },
         identifier: { type: 'string', description: 'DOI, doi.org URL, arXiv id or arxiv.org abs/pdf URL for resolve/submit.' },
         title: { type: 'string', description: 'Title for a manual submit without identifier.' },
         pdfPath: { type: 'string', description: 'Local PDF path for submit (~ allowed); required for DOI papers.' },
         tags: { type: 'string', description: 'Comma-separated tags for submit.' },
         note: { type: 'string', description: 'Recommendation reason shown to the supervisor and the group (submit).' },
         path: { type: 'string', description: 'export: .bib file path inside the home directory (~ allowed).' },
+        style: { type: 'string', enum: ['plain', 'markdown'], description: 'cite: citation text style; defaults to plain.' },
       },
     },
     output: {
@@ -1486,6 +1501,43 @@ export async function apply(ctx, config) {
             return { action, path, text: `已导出 ${result.count} 条 BibTeX 到 ${path}` }
           }
           return { action, text: `${result.count} 条 BibTeX：\n\n${String(result.bibtex).slice(0, 60000)}` }
+        }
+        if (action === 'cite') {
+          if (args.style !== undefined && args.style !== 'plain' && args.style !== 'markdown') {
+            throw new Error('style 只能是 plain 或 markdown')
+          }
+          const style = args.style === 'markdown' ? 'markdown' : 'plain'
+          const CITE_MAX = 20
+          let papers
+          let matched = 0
+          if (args.ids) {
+            const ids = splitList(args.ids)
+            if (!ids.length) throw new Error('ids 不能为空')
+            if (!ids.every(id => /^\d+$/.test(id))) throw new Error('ids 应为逗号分隔的整数')
+            if (ids.length > CITE_MAX) throw new Error(`cite 一次最多 ${CITE_MAX} 篇`)
+            papers = []
+            for (const id of ids) papers.push(await libraryCall(binding, `/library/papers/${id}/`, { signal }))
+          } else {
+            const found = await libraryCall(binding, `/library/papers/${libraryQuery(args)}`, { signal })
+            matched = (found || []).length
+            papers = (found || []).slice(0, CITE_MAX)
+          }
+          if (!papers.length) return { action, text: '没有可引用的论文（只引用已入库的论文）。' }
+          const citations = [formatCitations(papers, style), ...papers.map(p => paperExamples(p, 'aecpt-student-paper')).filter(Boolean)].join('\n\n')
+          let bibtex = ''
+          let bibtexNote = ''
+          try {
+            const exported = await libraryCall(binding, `/library/export/?ids=${papers.map(p => p.id).join(',')}`, { signal })
+            bibtex = String(exported?.bibtex || '')
+          } catch {
+            bibtexNote = '\n\n（BibTeX 获取失败，仅返回引用文本）'
+          }
+          const scope = matched > papers.length ? `（共 ${matched} 篇匹配，仅引用前 ${papers.length} 篇）` : ''
+          const head = `${papers.length} 篇引用${scope}（${style}）：`
+          const text = bibtex
+            ? `${head}\n\n${citations}\n\nBibTeX：\n${bibtex.slice(0, 60000)}`
+            : `${head}\n\n${citations}${bibtexNote}`
+          return { action, text }
         }
       } catch (error) {
         if (error instanceof ProxyError || error instanceof FeedError) throw new Error(error.detail)
@@ -1682,15 +1734,15 @@ export async function apply(ctx, config) {
   defineOperation({
     name: 'aecpt_report',
     description:
-      'Student learning/research progress loop on the AeCpt server. Actions: '
+      'AeCpt weekly progress. Drafts stay on this device until explicitly submitted. Actions: '
       + 'periods (current FNU teaching week and term list), '
       + 'list (your progress entries; optional project id filter), '
       + 'detail (content, revision and supervisor feedback), '
       + 'summaries (progress fragments collected in a week\'s report by id), '
       + 'add_summary (append a concise progress fragment to a teaching week; period defaults to current week), '
       + 'create (draft for an FNU teaching week code like 26FA13W), '
-      + 'edit (draft only; must pass current integer revision), '
-      + 'submit (locks the report and uploads collected fragments; repeat calls are safe).',
+      + 'edit (local draft only; optional revision checks for concurrent edits), '
+      + 'submit (sends the current draft body and collected fragments; repeat calls with the same content are safe).',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -1701,11 +1753,11 @@ export async function apply(ctx, config) {
           enum: ['list', 'detail', 'create', 'edit', 'submit', 'summaries', 'add_summary', 'periods'],
           description: 'Which operation to run.',
         },
-        id: { type: 'integer', description: 'Report id; required for detail/edit/submit/summaries.' },
+        id: { type: 'string', description: 'Report id as returned by list/detail: a local draft id (local-…) or a numeric submitted report id; required for detail/edit/submit/summaries.' },
         period: { type: 'string', description: 'FNU teaching week code like 26FA13W; required for create, optional for add_summary (defaults to current week).' },
         project: { type: 'integer', description: 'Project id: optional on create, filter on list.' },
         content: { type: 'string', description: 'Report body for create/edit, or fragment Markdown for add_summary.' },
-        revision: { type: 'integer', description: 'Expected current revision for edit; a mismatch answers 409 with the latest snapshot.' },
+        revision: { type: 'integer', description: 'Optional expected local revision for edit; a mismatch answers 409 with the latest snapshot.' },
       },
     },
     output: {
@@ -1784,17 +1836,15 @@ export async function apply(ctx, config) {
           },
         }
       }
+      const binding = await readBinding(ctx, config)
+      need(binding, '尚未连接 aecpt 服务器：先调用 aecpt_authorize')
       if (action === 'list') {
-        const params = new URLSearchParams()
-        if (project !== undefined) params.set('project', String(project))
-        const qs = params.toString()
-        const rows = await api(ctx, config, { method: 'GET', path: `/api/v1/reports/${qs ? `?${qs}` : ''}`, signal })
+        const store = await syncNow(binding, { signal })
+        const rows = listPayloads(store).filter(report => project === undefined || report.project?.id === project)
         return { action, reports: rows.map(summarize) }
       }
       if (action === 'add_summary') {
         need(typeof content === 'string' && content.trim().length > 0, 'add_summary 需要非空 content')
-        const binding = await readBinding(ctx, config)
-        need(binding, '尚未连接 aecpt 服务器：先调用 aecpt_authorize')
         let targetPeriod = typeof period === 'string' ? period.trim() : ''
         if (!targetPeriod) {
           const auto = await resolveAutoPeriod(binding)
@@ -1814,30 +1864,26 @@ export async function apply(ctx, config) {
         }
       }
       if (action === 'create') {
-        need(typeof period === 'string' && period.length > 0, 'create 需要 period（如 26FA13W）')
-        const body = { period }
-        if (project !== undefined) body.project = project
-        if (content !== undefined) body.content = content
-        const report = await api(ctx, config, { method: 'POST', path: '/api/v1/reports/', body, signal })
-        return { action, report: detailOf(report) }
+        const result = await createDraft(binding, { period, project, content })
+        if (result.status >= 400) throw apiError(result, result.payload, '')
+        return { action, report: detailOf(result.payload) }
       }
-      need(Number.isInteger(id), '该操作需要整数 id')
-      if (action === 'detail') {
-        const report = await api(ctx, config, { method: 'GET', path: `/api/v1/reports/${id}/`, signal })
-        return { action, report: detailOf(report) }
-      }
-      if (action === 'summaries') {
-        const binding = await readBinding(ctx, config)
-        need(binding, '尚未连接 aecpt 服务器：先调用 aecpt_authorize')
-        const store = await syncNow(binding)
-        const local = store.reports[String(id)]
-        const report = local
-          ? reportDetail(local)
-          : await api(ctx, config, { method: 'GET', path: `/api/v1/reports/${id}/`, signal })
-        const records = Array.isArray(report.summary_records) ? report.summary_records : []
+      const reportKey = typeof id === 'string' ? id.trim() : ''
+      need(/^(?:local-[a-z0-9-]+|[1-9]\d*)$/i.test(reportKey),
+        '该操作需要进展 id：本地草稿（local-…）或服务器数字 id')
+      if (action === 'detail' || action === 'summaries') {
+        // A local draft or an alias never needs a server lookup. A submitted
+        // report may need a refresh to bring in new feedback or visibility.
+        let entry = findReport(loadStore(binding), reportKey)
+        if (entry?.payload.status !== 'draft' && (entry || /^\d+$/.test(reportKey))) {
+          entry = findReport(await syncNow(binding, { signal }), reportKey)
+        }
+        need(entry, '本地无此进展')
+        const report = reportDetail(entry)
+        if (action === 'detail') return { action, report: detailOf(report) }
         return {
           action,
-          summaries: records.map(rec => ({
+          summaries: report.summary_records.map(rec => ({
             id: String(rec.id || ''),
             session_id: String(rec.session_id || ''),
             created_at: String(rec.created_at || ''),
@@ -1847,16 +1893,13 @@ export async function apply(ctx, config) {
         }
       }
       if (action === 'edit') {
-        need(Number.isInteger(revision), 'edit 需要整数 revision（先用 detail 读取当前修订号）')
-        const body = { revision }
-        if (content !== undefined) body.content = content
-        const report = await api(ctx, config, { method: 'PATCH', path: `/api/v1/reports/${id}/`, body, signal })
-        return { action, report: detailOf(report) }
+        need(typeof content === 'string', 'edit 需要 content')
+        const result = await editDraft(binding, reportKey, content, { expectedRevision: revision })
+        if (result.status >= 400) throw apiError(result, result.payload, '')
+        return { action, report: detailOf(result.payload) }
       }
       if (action === 'submit') {
-        const binding = await readBinding(ctx, config)
-        need(binding, '尚未连接 aecpt 服务器：先调用 aecpt_authorize')
-        const result = await submitReport(binding, id, { signal })
+        const result = await submitReport(binding, reportKey, { signal })
         if (result.status >= 400) throw apiError(result, result.payload, result.text || '')
         return { action, report: detailOf(result.payload) }
       }
@@ -1874,7 +1917,7 @@ export async function apply(ctx, config) {
     ['aecpt_me', '当前身份、教学周与可见项目'],
     ['aecpt_report', '周报、教学周与进展片段'],
     ['aecpt_plan', '个人计划与项目'],
-    ['aecpt_library', '组内论文库（检索/下载/导出/投稿）'],
+    ['aecpt_library', '组内论文库（检索/下载/导出/投稿/引用）'],
     ['aecpt_feeds', '本机文献订阅'],
   ])
   const summaryOf = operation => summaries.get(operation.name) || firstLine(operation.description)
@@ -1900,7 +1943,7 @@ export async function apply(ctx, config) {
       '',
       '- 用户问「本周/这周的进展、周报、导师反馈」。',
       '- 用户要新建、修改或提交周报，或把一段总结记入某个教学周。',
-      '- 用户问个人计划、组内论文库（检索/下载/导出/投稿）、文献订阅。',
+      '- 用户问个人计划、组内论文库（检索/下载/导出/投稿/引用）、文献订阅。',
       '- 用户要连接、切换或断开 AeCpt 工作台。',
       '',
       '## 不要',
@@ -1908,7 +1951,7 @@ export async function apply(ctx, config) {
       '- 不要审核论文、发表导师反馈或管理学生：学生端没有这些操作。',
       '- 不要编造服务器地址、教学周或论文元数据；先查 `aecpt_me`、`aecpt_report` 的 `periods` 或 `aecpt_library` 的 `search`。',
       '- 不要把 API token 或邀请链接中的密钥写进回答或文件。',
-      '- 提交周报会锁定该周；修改草稿必须带当前 `revision`。',
+      '- 草稿和过程片段保存在本机。提交周报会将正文和片段发给服务器；编辑草稿可带当前 `revision` 来检查并发修改。',
       '',
       '## 操作',
     ].join('\n')
@@ -1927,9 +1970,11 @@ export async function apply(ctx, config) {
       '## 常见流程',
       '',
       '1. 连接：`aecpt_authorize` → 用户在浏览器授权 → `aecpt_authorize_complete`（若需要）。',
-      '2. 写周报：`aecpt_report` 的 `periods` → `list`/`detail` → `create` 或 `edit`（带 revision）→ `submit`。',
+      '2. 写周报：`aecpt_report` 的 `periods` → `list`/`detail` → `create` 或 `edit`（可选 revision）→ `submit`。id 用 list/detail 返回的字符串（本地草稿 local-… 或服务器数字 id）。',
       '3. 记入片段：`aecpt_report` 的 `add_summary`（period 默认本周）。',
-      '4. 论文库：`aecpt_library` 的 `search` → `get` → `download`/`export`；投稿用 `submit`（DOI 需 pdfPath，arXiv 可自动下载）。',
+      '4. 论文库：`aecpt_library` 的 `search` → `get` → `download`/`export`；投稿用 `submit`（DOI 需 pdfPath，arXiv 可自动下载）；要在回答中引用文献用 `cite`（ids 或 q/tag，返回引用文本 + BibTeX，不写文件；面板「引用到对话」按钮则把引用直接发进当前会话）。',
+      '引用时每篇只选一种格式。周报使用 cite 返回的 Markdown 文献链接，对话使用对话专用围栏，保留完整版本信息。只用已核实的编号，不编造引用。',
+      '导师反馈中的“### 荐读 · 问题”可在科研进展里点“写阅读小结”回应。保留既有小结标题、反馈编号、论文版本和引文。只将学生明确挑选的文字加入周报正文，不能自动读取或附上 Agentero 私人笔记、批注和全文。小结不要写入随周报一并提交的过程记录。保存草稿后仍需学生决定是否提交。',
       '5. 文献订阅：`aecpt_feeds` 的 `list` → `add`/`remove`/`refresh`。',
     ].join('\n')
     return [intro, ...sections, flows].join('\n\n')

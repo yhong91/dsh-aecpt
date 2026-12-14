@@ -4,11 +4,13 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import { join } from 'node:path';
-import test, { mock } from 'node:test';
+import test, { after, mock } from 'node:test';
 
 const tmp = join(import.meta.dirname, '..', '.tmp');
 mkdirSync(tmp, { recursive: true });
 const testHome = mkdtempSync(join(tmp, 'summary-proxy-'));
+// Both tests share the import-time DATA_ROOT; clean it once after all tests.
+after(() => rmSync(testHome, { recursive: true, force: true }));
 const mockHome = mock.method(os, 'homedir', () => testHome);
 syncBuiltinESMExports();
 const { apply } = await import('../src/host/index.js');
@@ -22,13 +24,13 @@ async function listen(handler) {
   return server;
 }
 
-test('weekly fragments collect without cluttering content, sync on draft, compile/fuse/undo, and survive offline & legacy servers', async t => {
-  t.after(() => rmSync(testHome, { recursive: true, force: true }));
+test('weekly fragments collect locally without cluttering content, compile/fuse/undo stays on-device, and submit is one atomic snapshot (offline-safe, no legacy fallback)', async t => {
   let current;
   let online = false;
-  let supportsRecords = false;
+  let supportsSubmitEndpoint = false;
   let loseSubmitResponse = false;
   const submitted = [];
+  const legacySubmitCalls = [];
   const upstream = await listen((req, res) => {
     let body = '';
     req.on('data', chunk => { body += chunk; });
@@ -42,51 +44,39 @@ test('weekly fragments collect without cluttering content, sync on draft, compil
       if (req.url === '/api/v1/academic-periods/') {
         return send({ current: { period: '26FA13W', label: '26FA13W' }, weeks: [{ period: '26FA13W', label: '26FA13W' }] });
       }
-      if (req.url === '/api/v1/reports/sync/') return send({ tasks: [] });
-      if (req.url === '/api/v1/reports/' && req.method === 'POST') {
-        if (current) return send({ error: { code: 'period_exists', snapshot: current } }, 409);
+      if (req.url === '/api/v1/reports/sync/') {
+        assert.equal(data.mode, 'published_only');
+        return send({ tasks: [] });
+      }
+      // The retired legacy draft routes must never be used again; the real
+      // server answers 410 report_client_upgrade_required for all of them.
+      if ((req.url === '/api/v1/reports/' && req.method === 'POST')
+        || /^\/api\/v1\/reports\/\d+\/$/.test(req.url) && req.method === 'PATCH'
+        || /^\/api\/v1\/reports\/\d+\/submit\/$/.test(req.url)) {
+        legacySubmitCalls.push(`${req.method} ${req.url}`);
+        return send({ error: { code: 'report_client_upgrade_required' } }, 410);
+      }
+      if (req.url === '/api/v1/reports/submit/' && req.method === 'POST') {
+        if (!supportsSubmitEndpoint) return send({ error: { code: 'not_found' } }, 404);
+        submitted.push(data);
+        if (current) {
+          // Idempotent retry: the same snapshot answers 200; a different one 409.
+          const same = current.period === data.period && current.content === data.content
+            && JSON.stringify(current.summary_records) === JSON.stringify(data.summary_records);
+          if (!same) return send({ error: { code: 'report_submission_conflict', snapshot: current } }, 409);
+          if (loseSubmitResponse) return req.socket.destroy();
+          return send(current, 200);
+        }
         current = {
           id: 501, author: { id: 9, username: 'demo_summary', full_name: '总结测试' },
-          period: '26FA13W', period_label: '26FA13W', project: null, status: 'draft',
-          status_display: '草稿', revision: 1, submitted_at: null,
-          created_at: '2026-11-24T00:00:00Z', updated_at: '2026-11-24T00:00:00Z',
+          period: data.period, period_label: data.period, project: null, status: 'submitted',
+          status_display: '已提交', revision: 1, submitted_at: '2026-11-24T12:00:00Z',
+          created_at: '2026-11-24T00:00:00Z', updated_at: '2026-11-24T12:00:00Z',
           feedback_count: 0, content: data.content, feedback: [],
-          ...(supportsRecords ? { summary_records: data.summary_records ?? [], summary_count: (data.summary_records ?? []).length } : {}),
+          summary_records: data.summary_records, summary_count: data.summary_records.length,
         };
-        // First create simulates lost response so recovery path is verified.
-        online = false;
-        return req.socket.destroy();
-      }
-      if (req.url === '/api/v1/reports/501/' && req.method === 'PATCH') {
-        assert.equal(data.revision, current.revision);
-        current = {
-          ...current,
-          revision: current.revision + 1,
-          content: data.content,
-          ...(supportsRecords && data.summary_records !== undefined
-            ? { summary_records: data.summary_records, summary_count: data.summary_records.length }
-            : {}),
-        };
-        return send(current);
-      }
-      if (req.url === '/api/v1/reports/501/' && req.method === 'GET') {
-        return send(supportsRecords ? { summary_records: [], ...current } : current);
-      }
-      if (req.url === '/api/v1/reports/501/submit/' && req.method === 'POST') {
-        submitted.push(data);
-        assert.equal(supportsRecords, true);
-        if (current.status === 'draft') {
-          assert.equal(data.revision, current.revision);
-          current = {
-            ...current,
-            status: 'submitted',
-            submitted_at: '2026-11-24T12:00:00Z',
-            revision: current.revision + 1,
-            summary_records: data.summary_records ?? current.summary_records ?? [],
-          };
-        }
         if (loseSubmitResponse) return req.socket.destroy();
-        return send(current);
+        return send(current, 201);
       }
       return send({}, 404);
     });
@@ -194,18 +184,17 @@ test('weekly fragments collect without cluttering content, sync on draft, compil
   assert.equal(again.status, 409);
   assert.equal((await again.json()).error.code, 'no_new_messages');
 
-  // 2. Reconnect to legacy server (supportsRecords=false), recover lost create response
-  const localDetailUrl = base + '/reports/' + result.report.id + '/';
+  // 2. Coming back online never uploads the draft: it stays local with its id.
+  const localId = result.report.id;
+  const localDetailUrl = base + '/reports/' + localId + '/';
   online = true;
-  const lostCreate = await (await call(localDetailUrl)).json();
-  assert.equal(lostCreate.id, result.report.id);
-  assert.equal(current.id, 501);
-  online = true;
-  const remapped = await (await call(localDetailUrl)).json();
-  assert.equal(remapped.id, 501);
-  assert.deepEqual(remapped.summary_records, [firstRecord]);
-  assert.equal(remapped.content, '');
-  assert.equal(loadStore(binding).reports[result.report.id], undefined);
+  const stillLocal = await (await call(localDetailUrl)).json();
+  assert.equal(stillLocal.id, localId);
+  assert.equal(stillLocal.local_only, true);
+  assert.deepEqual(stillLocal.summary_records, [firstRecord]);
+  assert.equal(stillLocal.content, '');
+  assert.equal(current, undefined);
+  assert.ok(loadStore(binding).reports[localId]);
 
   // 3. Second summarize with fixed model -> appends to summary_records, content stays clean (empty)
   events.push(
@@ -230,14 +219,16 @@ test('weekly fragments collect without cluttering content, sync on draft, compil
   assert.equal(thirdResult.report.summary_records.length, 2);
   assert.equal(lastModel, 'fixed-model');
 
-  // 4. Legacy server refuses submit when summary_records not supported
-  const submitUrl = base + '/reports/501/submit/';
+  // 4. An old server without the atomic submit endpoint answers 404; there is
+  // no legacy fallback, and the local draft is preserved.
+  const submitUrl = base + '/reports/' + localId + '/submit/';
   const legacy = await call(submitUrl, { method: 'POST' });
-  assert.equal(legacy.status, 409);
-  assert.equal((await legacy.json()).error.code, 'summary_records_unsupported');
+  assert.equal(legacy.status, 404);
+  assert.deepEqual(legacySubmitCalls, []);
+  assert.ok(loadStore(binding).reports[localId]);
 
-  // 5. Upgrade server (supportsRecords=true): add manual fragment, delete one, compile, fuse, undo
-  supportsRecords = true;
+  // 5. Upgraded server: add manual fragment, delete one, compile, fuse, undo — all local
+  supportsSubmitEndpoint = true;
   const manualRes = await call(base + '/reports/summaries/', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -246,17 +237,17 @@ test('weekly fragments collect without cluttering content, sync on draft, compil
   assert.equal(manualRes.status, 200);
   const manualData = await manualRes.json();
   assert.equal(manualData.report.summary_records.length, 3);
-  assert.equal(current.summary_records.length, 3); // Draft summary_records synced to server!
+  assert.equal(current, undefined); // fragments never sync before submit
 
-  // Remove the manual fragment, verify synced
-  const removedRes = await call(base + `/reports/501/summaries/${manualData.record.id}/`, { method: 'DELETE' });
+  // Remove the manual fragment locally
+  const removedRes = await call(base + `/reports/${localId}/summaries/${manualData.record.id}/`, { method: 'DELETE' });
   assert.equal(removedRes.status, 200);
   const afterRemove = await removedRes.json();
   assert.equal(afterRemove.summary_records.length, 2);
-  assert.equal(current.summary_records.length, 2);
+  assert.equal(current, undefined);
 
   // Fresh one-click compile (without active sessionId, simulating sidebar main panel)
-  const compiledRes = await call(base + '/reports/501/compile/', {
+  const compiledRes = await call(base + `/reports/${localId}/compile/`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
   });
   assert.equal(compiledRes.status, 200);
@@ -276,7 +267,7 @@ test('weekly fragments collect without cluttering content, sync on draft, compil
   assert.equal(manual2.report.uncompiled_count, 1);
 
   // Second compile -> fusion mode (includes existing content + new fragment)
-  const fusedRes = await call(base + '/reports/501/compile/', {
+  const fusedRes = await call(base + `/reports/${localId}/compile/`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
   });
   assert.equal(fusedRes.status, 200);
@@ -290,7 +281,7 @@ test('weekly fragments collect without cluttering content, sync on draft, compil
   assert.equal(fused.report.can_undo_compile, true);
 
   // Undo compile -> restores exact pre-fusion body and uncompiled_count=1
-  const undoneRes = await call(base + '/reports/501/undo-compile/', { method: 'POST', body: '{}' });
+  const undoneRes = await call(base + `/reports/${localId}/undo-compile/`, { method: 'POST', body: '{}' });
   assert.equal(undoneRes.status, 200);
   const undone = await undoneRes.json();
   assert.equal(undone.content, compiled.report.content);
@@ -298,7 +289,7 @@ test('weekly fragments collect without cluttering content, sync on draft, compil
   assert.equal(undone.uncompiled_count, 1);
 
   // Manual edit succeeds and preserves all 3 fragments
-  const edited = await call(base + '/reports/501/', {
+  const edited = await call(base + `/reports/${localId}/`, {
     method: 'PATCH', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ content: '学生审阅后的最终完整周报' }),
   });
@@ -311,22 +302,23 @@ test('weekly fragments collect without cluttering content, sync on draft, compil
   loseSubmitResponse = true;
   const disconnected = await call(submitUrl, { method: 'POST' });
   assert.equal(disconnected.status, 503);
-  assert.equal(current.summary_records.length, 3);
+  assert.ok(loadStore(binding).reports[localId]);
 
   loseSubmitResponse = false;
-  const retry = await reportTool.execute({ action: 'submit', id: 501 }, {});
+  const retry = await reportTool.execute({ action: 'submit', id: localId }, {});
   assert.equal(retry.report.status, 'submitted');
   assert.equal(retry.report.content, '学生审阅后的最终完整周报');
+  assert.equal(submitted.at(-1).summary_records.length, 3);
+  assert.deepEqual(legacySubmitCalls, []);
   const detail = await (await call(base + '/reports/501/')).json();
   assert.equal(detail.summary_records.length, 3);
-  assert.equal(detail.summary_records_pending, 0);
+  assert.equal(detail.local_only, false);
 });
 
 test('session summary handles multi-week spans, incremental previous context, overlong transcripts and checkpoint rollback on delete', async t => {
   const home2 = mkdtempSync(join(tmp, 'summary-session-prompt-'));
   t.after(() => rmSync(home2, { recursive: true, force: true }));
 
-  let report = null;
   const upstream = await listen((req, res) => {
     let body = '';
     req.on('data', chunk => { body += chunk; });
@@ -339,30 +331,11 @@ test('session summary handles multi-week spans, incremental previous context, ov
       if (req.url === '/api/v1/academic-periods/') {
         return send({ current: { period: '26FA13W', label: '26FA13W' }, weeks: [{ period: '26FA13W', label: '26FA13W' }] });
       }
-      if (req.url === '/api/v1/reports/sync/') return send({ tasks: [] });
-      if (req.url === '/api/v1/reports/' && req.method === 'POST') {
-        report = {
-          id: 601, author: { id: 10, username: 'demo_span', full_name: '跨周测试' },
-          period: data.period, period_label: data.period, project: null, status: 'draft',
-          status_display: '草稿', revision: 1, submitted_at: null,
-          created_at: '2026-11-25T00:00:00Z', updated_at: '2026-11-25T00:00:00Z',
-          feedback_count: 0, content: data.content,
-          summary_records: data.summary_records ?? [], summary_count: (data.summary_records ?? []).length,
-          feedback: [],
-        };
-        return send(report, 201);
+      if (req.url === '/api/v1/reports/sync/') {
+        assert.equal(data.mode, 'published_only');
+        return send({ tasks: [] });
       }
-      if (req.url === '/api/v1/reports/601/' && req.method === 'PATCH') {
-        report = {
-          ...report,
-          revision: report.revision + 1,
-          content: data.content,
-          summary_records: data.summary_records ?? report.summary_records,
-          summary_count: (data.summary_records ?? report.summary_records).length,
-        };
-        return send(report);
-      }
-      if (req.url === '/api/v1/reports/601/' && req.method === 'GET') return send(report);
+      // Draft writes never reach the server in the local-only model.
       return send({}, 404);
     });
   });
@@ -469,7 +442,7 @@ test('session summary handles multi-week spans, incremental previous context, ov
 
   // 3. Deleting the latest fragment rolls back the checkpoint; re-summarize with referenceIds: [] skips prior context!
   const secondId = second.report.summary_records[1].id;
-  const delRes = await call(base + `/reports/601/summaries/${secondId}/`, { method: 'DELETE' });
+  const delRes = await call(base + `/reports/${second.report.id}/summaries/${secondId}/`, { method: 'DELETE' });
   assert.equal(delRes.status, 200);
   const standalone = await (await call(base + '/summarize', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },

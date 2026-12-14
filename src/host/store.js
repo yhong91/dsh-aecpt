@@ -1,24 +1,14 @@
 /**
- * Host-side local store + manifest-diff sync engine for the workbench.
- *
- * Reads always come from the local store (offline-capable, labelled with
- * the sync watermark). Draft writes land locally first (marked dirty) and
- * push immediately when online, otherwise queue for reconnect. Submit and
- * feedback stay online-only (server state machine). Conflicts between a
- * dirty local copy and a newer server copy resolve via diff3; overlapping
- * regions wait for manual resolution in the panel.
- *
- * The store only ever holds records the binding user was authorized to
- * see; the server's sync `delete` task purges lost-visibility copies.
- * Sync protocol adapted from obsidian-fast-note-sync's manifest-diff
- * semantics (Apache-2.0); independent implementation.
+ * Per-account report store. Drafts have local IDs and stay on this device
+ * until submission. The sync manifest contains only cached submitted reports.
  */
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { diff3 } from './diff3.js';
+import { isDeepStrictEqual } from 'node:util';
+import { bearerHeaders } from './server-headers.js';
 
 const DATA_ROOT = join(homedir(), '.aecpt');
 const LEGACY_DATA_ROOT = join(homedir(), '.aecompute');
@@ -30,6 +20,23 @@ export const DATA_DIR = join(DATA_ROOT, 'dsh');
 export const LIBRARY_DIR = join(DATA_ROOT, 'library');
 const EXPORT_DIR = join(DATA_ROOT, 'exports');
 const ACCOUNTS_PATH = join(DATA_DIR, 'accounts.json');
+
+// A draft, its summary history and the checkpoint share one atomic store write.
+// Serialize mutations so background sync cannot replace a newer local snapshot.
+const storeWrites = new Map();
+function withStoreLock(operation) {
+  return async (binding, ...args) => {
+    const key = storePath(binding);
+    const previous = storeWrites.get(key);
+    const current = (previous ?? Promise.resolve()).catch(() => {}).then(() => operation(binding, ...args));
+    storeWrites.set(key, current);
+    try {
+      return await current;
+    } finally {
+      if (storeWrites.get(key) === current) storeWrites.delete(key);
+    }
+  };
+}
 
 export class NetworkError extends Error {
   constructor(cause) {
@@ -71,7 +78,7 @@ function emptyStore() {
     lastError: '',
     authExpired: false,
     reports: {},
-    pending: [],
+    reportStoreVersion: 2,
   };
 }
 
@@ -96,6 +103,10 @@ export function loadStore(binding) {
   store.username = binding.username;
   store.userId = binding.userId ?? store.userId ?? null;
   store.serverInstance = binding.serverInstance ?? store.serverInstance ?? '';
+  if (store.reportStoreVersion !== 2) {
+    migrateReports(store);
+    saveStore(store);
+  }
   return store;
 }
 
@@ -140,20 +151,12 @@ export function lastAccount() {
 }
 
 /** Local work that exists only on this device for an account. */
-export function localWorkSummary(identity) {
-  if (!existsSync(storePath(identity))) {
-    return { cached: false, pendingCount: 0, conflictCount: 0, unsubmittedSummaries: 0, lastSync: null };
-  }
-  const store = loadStore(identity);
-  const entries = Object.values(store.reports);
+export function localWorkSummary(identity, store = loadStore(identity)) {
+  const drafts = Object.values(store.reports).filter(entry => entry.payload.status === 'draft');
   return {
-    cached: true,
-    pendingCount: store.pending.length,
-    conflictCount: entries.filter(entry => entry.conflict).length,
-    unsubmittedSummaries: entries.reduce((count, entry) => {
-      const submitted = new Set((entry.payload.summary_records ?? []).map(record => record.id));
-      return count + (entry.localSummaryRecords ?? []).filter(record => !submitted.has(record.id)).length;
-    }, 0),
+    cached: existsSync(storePath(identity)),
+    draftCount: drafts.length,
+    unsubmittedSummaries: drafts.reduce((count, entry) => count + entry.payload.summary_records.length, 0),
     lastSync: store.lastSync,
   };
 }
@@ -217,8 +220,11 @@ function readSummaryState() {
 
 function summaryCheckpoint(store, binding, sessionId) {
   const legacy = legacySummaryKey(binding, sessionId);
-  return store.summaryCheckpoints?.[summaryKey(sessionId)]
-    ?? store.summaryCheckpoints?.[legacy]
+  const key = summaryKey(sessionId);
+  if (store.summaryCheckpoints && Object.hasOwn(store.summaryCheckpoints, key)) {
+    return store.summaryCheckpoints[key];
+  }
+  return store.summaryCheckpoints?.[legacy]
     ?? readSummaryState()[legacy]
     ?? null;
 }
@@ -235,14 +241,16 @@ export function listAccountSummaryFragments(binding, sessionId, { cwd = '', work
   const cwds = store.sessionWorkspaces || {};
   const normCwd = String(cwd || '').trim();
   const all = [];
+  const seen = new Set();
   for (const entry of Object.values(store.reports)) {
-    if (entry.payload?.author?.username !== binding.username) continue;
+    if (!isOwnReport(entry.payload, binding)) continue;
     const reportId = String(entry.payload.id);
     const period = entry.payload.period || '';
     const periodLabel = entry.payload.period_label || period;
     const status = entry.payload.status || 'draft';
-    for (const record of effectiveSummaryRecords(entry)) {
-      if (!record?.id) continue;
+    for (const record of summaryRecords(entry)) {
+      if (!record?.id || seen.has(record.id)) continue;
+      seen.add(record.id);
       const recCwd = record.session_id ? (cwds[record.session_id] || '') : '';
       const relation = sessionId && record.session_id === sessionId
         ? 'session'
@@ -268,17 +276,17 @@ export function listAccountSummaryFragments(binding, sessionId, { cwd = '', work
   return { fragments, sessionFragments, workspaceFragments };
 }
 
-export function rememberCurrentPeriod(binding, info) {
+export const rememberCurrentPeriod = withStoreLock(function rememberCurrentPeriod(binding, info) {
   if (!info?.period) return;
   const store = loadStore(binding);
   store.currentPeriod = { period: info.period, label: info.label || info.period };
   saveStore(store);
-}
+});
 
 export function fallbackCurrentPeriod(binding) {
   const store = loadStore(binding);
   if (store.currentPeriod?.period) return store.currentPeriod;
-  const latest = listPayloads(store).find(r => r.author?.username === binding.username && r.period);
+  const latest = listPayloads(store).find(r => isOwnReport(r, binding) && r.period);
   if (latest) return { period: latest.period, label: latest.period_label || latest.period };
   return null;
 }
@@ -293,9 +301,9 @@ export function findSummaryRecordsByIds(binding, ids, { max = 10 } = {}) {
   const found = [];
   const seen = new Set();
   for (const entry of Object.values(store.reports)) {
-    if (entry.payload?.author?.username !== binding.username) continue;
+    if (!isOwnReport(entry.payload, binding)) continue;
     const period = entry.payload.period || '';
-    for (const record of effectiveSummaryRecords(entry)) {
+    for (const record of summaryRecords(entry)) {
       if (!record?.id || !wanted.has(record.id) || seen.has(record.id)) continue;
       seen.add(record.id);
       found.push({ period, record });
@@ -335,32 +343,6 @@ export function latestSessionSummary(binding, sessionId) {
   return list.length ? list[list.length - 1] : null;
 }
 
-export function saveSummaryCheckpoint(binding, sessionId, checkpoint) {
-  const store = loadStore(binding);
-  store.summaryCheckpoints = {
-    ...(store.summaryCheckpoints || {}),
-    [summaryKey(sessionId)]: checkpoint,
-  };
-  saveStore(store);
-}
-
-// A draft, its summary history and the checkpoint share one atomic store write.
-// Serialize mutations so background sync cannot replace a newer local snapshot.
-const storeWrites = new Map();
-function withStoreLock(operation) {
-  return async (binding, ...args) => {
-    const key = storePath(binding);
-    const previous = storeWrites.get(key);
-    const current = (previous ?? Promise.resolve()).catch(() => {}).then(() => operation(binding, ...args));
-    storeWrites.set(key, current);
-    try {
-      return await current;
-    } finally {
-      if (storeWrites.get(key) === current) storeWrites.delete(key);
-    }
-  };
-}
-
 export function saveStore(store) {
   mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
   const path = storePath(store);
@@ -369,324 +351,168 @@ export function saveStore(store) {
   renameSync(tmp, path);
 }
 
-/** Token-authenticated server call; network failures raise NetworkError. */
+/** Token-authenticated server call; a lost response is also a network error. */
 export async function serverFetch(binding, path, { method = 'GET', body, signal } = {}) {
-  let res;
+  let res, text;
   try {
     res = await fetch(`${binding.serverUrl}/api/v1${path}`, {
       method,
       headers: {
-        Authorization: `Bearer ${binding.token}`,
+        ...bearerHeaders(binding.token),
         Accept: 'application/json',
         ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
       },
       body,
+      redirect: 'error',
       signal,
     });
+    text = await res.text();
   } catch (error) {
     throw new NetworkError(error);
   }
-  const text = await res.text();
   let data = null;
   try { data = JSON.parse(text); } catch { /* non-JSON */ }
   return { ok: res.ok, status: res.status, data, text };
 }
 
-function effectiveSummaryRecords(entry) {
-  if (!entry) return [];
+const isSubmitted = payload => ['submitted', 'reviewed'].includes(payload?.status);
+const summaryRecords = entry => Array.isArray(entry?.payload?.summary_records) ? entry.payload.summary_records : [];
+const projectId = project => project?.id ?? project ?? null;
+
+export function isOwnReport(payload, binding) {
+  const author = payload?.author;
+  if (!author) return false;
+  if (binding.userId && author.id > 0) return String(author.id) === String(binding.userId);
+  return author.username === binding.username;
+}
+
+/** Match the pre-migration display precedence, including an explicit empty
+ * list left by deleting the last local fragment. */
+function legacySummaryRecords(entry) {
   if (entry.recordsDirty) return entry.localSummaryRecords ?? [];
   if (entry.serverAcceptedRecords === false && entry.localSummaryRecords?.length) {
     return entry.localSummaryRecords;
   }
-  if (Array.isArray(entry.payload?.summary_records)) return entry.payload.summary_records;
-  return entry.localSummaryRecords ?? [];
+  return entry.payload.summary_records ?? entry.localSummaryRecords ?? [];
 }
 
-function sameRecordIds(a, b) {
-  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
-  return a.every((item, idx) => item?.id === b[idx]?.id);
-}
-
-function entryFromPayload(payload, previous) {
-  const isDraft = payload.status === 'draft';
-  const keepLocalRecords = Boolean(
-    previous?.recordsDirty
-    || (isDraft && previous?.serverAcceptedRecords === false && previous?.localSummaryRecords?.length
-      && !(payload.summary_records?.length))
-    || (!Array.isArray(payload.summary_records) && previous?.localSummaryRecords),
-  );
-  return {
-    payload,
-    localSummaryRecords: keepLocalRecords
-      ? previous.localSummaryRecords
-      : (Array.isArray(payload.summary_records) ? payload.summary_records : previous?.localSummaryRecords),
-    recordsDirty: Boolean(previous?.recordsDirty),
-    serverAcceptedRecords: Array.isArray(payload.summary_records)
-      ? (keepLocalRecords ? previous?.serverAcceptedRecords : true)
-      : previous?.serverAcceptedRecords,
-    localId: previous?.localId,
-    contentHash: contentHash(payload.content),
-    revision: payload.revision,
-    baseContent: payload.content ?? '',
-    baseRevision: payload.revision,
-    dirty: false,
-    localContent: null,
-    conflict: null,
-    lastCompiledBackup: isDraft ? (previous?.lastCompiledBackup ?? null) : null,
-    lastCompiledAt: previous?.lastCompiledAt ?? null,
-    lastCompiledModel: previous?.lastCompiledModel ?? '',
-    lastCompiledRecordIds: previous?.lastCompiledRecordIds ?? [],
-  };
-}
-
-function queueEdit(store, key) {
-  const entry = store.reports[key];
-  const content = entry.localContent !== null && entry.localContent !== undefined
-    ? entry.localContent
-    : (entry.payload.content ?? '');
-  const summaryRecords = entry.recordsDirty ? (entry.localSummaryRecords ?? []) : undefined;
-  store.pending = store.pending.filter(op => !(op.op === 'edit' && op.key === key));
-  const pendingCreate = store.pending.find(op => op.op === 'create' && op.key === key);
-  if (pendingCreate) {
-    pendingCreate.content = content;
-    if (summaryRecords !== undefined) pendingCreate.summaryRecords = summaryRecords;
-    return;
-  }
-  store.pending.push({
-    op: 'edit',
-    key,
-    id: entry.payload.id,
-    content,
-    ...(summaryRecords !== undefined ? { summaryRecords } : {}),
-    baseRevision: entry.baseRevision,
-  });
-}
-
-/** Apply one sync task to the store. */
-function applyTask(store, task) {
-  if (task.action === 'delete') {
-    const key = String(task.id);
-    delete store.reports[key];
-    store.pending = store.pending.filter(op => op.key !== key && op.id !== task.id);
-    return;
-  }
-  if (task.action === 'noop') return;
-  if (task.action === 'push') {
-    const key = String(task.id);
-    const entry = store.reports[key];
-    if (entry?.dirty && !entry.conflict) queueEdit(store, key);
-    return;
-  }
-  if (task.action === 'pull') {
-    const payload = task.report;
-    const key = String(payload.id);
-    const existing = store.reports[key];
-    if (existing?.dirty && existing.baseRevision < payload.revision) {
-      // Server moved past our base: three-way merge.
-      // A finalized report cannot accept queued edits. Keep the local draft
-      // and its records for recovery if another client submitted first.
-      if (payload.status !== 'draft') {
-        existing.payload = payload;
-        existing.revision = payload.revision;
-        return;
-      }
-      const result = diff3(existing.baseContent, existing.localContent, payload.content ?? '');
-      existing.payload = payload;
-      existing.revision = payload.revision;
-      existing.baseContent = payload.content ?? '';
-      existing.baseRevision = payload.revision;
-      existing.contentHash = contentHash(payload.content);
-      if (result.clean) {
-        existing.localContent = result.merged;
-        existing.conflict = null;
-        queueEdit(store, key);
-      } else {
-        existing.conflict = {
-          base: existing.baseContent,
-          local: existing.localContent,
-          server: payload.content ?? '',
-          merged: result.merged,
-          regions: result.conflicts,
-        };
-      }
-      return;
-    }
-    if (existing?.dirty) {
-      // Server at our base (push task normally covers this): keep local.
-      existing.payload = { ...existing.payload, ...payload, content: existing.localContent };
-      return;
-    }
-    store.reports[key] = entryFromPayload(payload, existing);
-  }
-}
-
-/** Push queued ops; stops at the first network failure (stays offline). */
-async function flushPending(binding, store) {
-  const remaining = [];
-  const createdIds = new Map();
-  for (const op of store.pending) {
-    try {
-      if (op.op === 'create') {
-        const res = await serverFetch(binding, '/reports/', {
-          method: 'POST',
-          body: JSON.stringify({
-            period: op.period,
-            content: op.content,
-            ...(op.project ? { project: op.project } : {}),
-            ...(op.summaryRecords?.length ? { summary_records: op.summaryRecords } : {}),
-          }),
-        });
-        store.online = true;
-        const entry = store.reports[op.key];
-        const snapshot = res.data?.error?.snapshot;
-        // Recover a summary draft if the server saved the POST but its response was lost.
-        const sameDraft = res.status === 409 && entry?.localSummaryRecords?.length &&
-          res.data.error.code === 'period_exists' && snapshot?.status === 'draft' &&
-          snapshot.content === op.content && (snapshot.project?.id ?? null) === (op.project ?? null);
-        if (res.ok || sameDraft) {
-          const payload = res.ok ? res.data : snapshot;
-          const id = String(payload.id);
-          const echoed = !op.summaryRecords?.length || sameRecordIds(payload.summary_records, op.summaryRecords);
-          delete store.reports[op.key];
-          store.reports[id] = {
-            ...entryFromPayload(payload, {
-              ...entry,
-              recordsDirty: false,
-              serverAcceptedRecords: echoed,
-            }),
-            localId: op.key,
-          };
-          createdIds.set(op.key, id);
-          continue;
-        }
-        if (res.status === 409 || res.status === 400) {
-          // Period taken or invalid: keep the local copy, surface the error.
-          const entry = store.reports[op.key];
-          if (entry) entry.payload.syncError = res.data?.error?.detail || '同步被拒绝';
-          remaining.push(op);
-          continue;
-        }
-        remaining.push(op);
-        continue;
-      }
-      if (op.op === 'edit') {
-        const entry = store.reports[op.key];
-        if (!entry || entry.payload.status !== 'draft') continue;
-        const res = await serverFetch(binding, `/reports/${op.id}/`, {
-          method: 'PATCH',
-          body: JSON.stringify({
-            content: op.content,
-            revision: op.baseRevision,
-            ...(op.summaryRecords !== undefined ? { summary_records: op.summaryRecords } : {}),
-          }),
-        });
-        store.online = true;
-        if (res.ok) {
-          entry.payload = res.data;
-          entry.baseContent = res.data.content ?? '';
-          entry.baseRevision = res.data.revision;
-          entry.revision = res.data.revision;
-          entry.contentHash = contentHash(res.data.content);
-          entry.dirty = false;
-          entry.localContent = null;
-          entry.conflict = null;
-          if (op.summaryRecords !== undefined) {
-            const echoed = sameRecordIds(res.data.summary_records, op.summaryRecords);
-            entry.localSummaryRecords = echoed ? res.data.summary_records : op.summaryRecords;
-            entry.recordsDirty = false;
-            entry.serverAcceptedRecords = echoed;
-          }
-          continue;
-        }
-        if (res.status === 409) {
-          // Server newer: drop the op; the next sync pull runs diff3.
-          continue;
-        }
-        remaining.push(op);
-        continue;
-      }
-    } catch (error) {
-      if (error instanceof NetworkError) {
-        store.online = false;
-        remaining.push(op);
-        // Push the rest back and stop; we are offline.
-        const idx = store.pending.indexOf(op);
-        remaining.push(...store.pending.slice(idx + 1));
-        break;
-      }
-      remaining.push(op);
+function migrateReports(store) {
+  // The old create queue held the project ID for reports with project: null.
+  const pendingProjects = new Map((store.pending ?? [])
+    .filter(op => op.op === 'create').map(op => [op.key, op.project]));
+  const migrated = {};
+  for (const [key, entry] of Object.entries(store.reports ?? {})) {
+    const { payload } = entry;
+    if (!payload) continue;
+    const localId = key.startsWith('local-') ? key : `local-legacy-${key}`;
+    const previousIds = [...new Set([key, entry.localId].filter(id => id && id !== localId))];
+    const hasDraft = payload.status === 'draft' || entry.dirty || entry.recordsDirty || entry.conflict;
+    // Old sync sometimes replaced a dirty draft's payload with the submitted
+    // snapshot. Read it again through sync to get the authoritative copy.
+    if (!hasDraft && isSubmitted(payload)) {
+      migrated[key] = submittedEntry(payload, entry.localId ? [entry.localId] : []);
+    } else if (hasDraft && isOwnReport(payload, store)) {
+      const records = legacySummaryRecords(entry);
+      const pendingProject = pendingProjects.get(key);
+      const { syncError, ...draft } = payload;
+      migrated[localId] = {
+        payload: {
+          ...draft,
+          id: localId,
+          status: 'draft',
+          status_display: '本地草稿',
+          project: payload.project ?? (pendingProject ? { id: pendingProject } : null),
+          content: entry.localContent ?? payload.content ?? '',
+          submitted_at: null,
+          summary_records: records,
+          summary_count: records.length,
+          feedback: [],
+          feedback_count: 0,
+        },
+        previousIds,
+        lastCompiledBackup: entry.lastCompiledBackup,
+        lastCompiledRecordIds: entry.lastCompiledRecordIds,
+        lastCompiledAt: entry.lastCompiledAt,
+        lastCompiledModel: entry.lastCompiledModel,
+      };
     }
   }
-  store.pending = remaining;
-  return createdIds;
+  store.reports = migrated;
+  delete store.pending;
+  store.reportStoreVersion = 2;
 }
 
-/** Full sync cycle: flush -> manifest -> tasks -> persist. */
-export const syncNow = withStoreLock(async function syncNow(binding) {
-  return syncStore(binding, loadStore(binding));
-});
+export function findReport(store, id) {
+  const key = String(id);
+  return Object.hasOwn(store.reports, key) ? store.reports[key]
+    : Object.values(store.reports).find(entry => entry.previousIds?.includes(key));
+}
 
-async function syncStore(binding, store) {
+function submittedEntry(payload, previousIds = []) {
+  return { payload, previousIds };
+}
+
+function cacheSubmitted(store, payload) {
+  if (!isSubmitted(payload) || !Number.isSafeInteger(payload.id) || payload.id <= 0) return;
+  const entry = store.reports[String(payload.id)];
+  if (entry?.payload.revision > payload.revision) return;
+  store.reports[String(payload.id)] = submittedEntry(payload, entry?.previousIds);
+}
+
+/** Pull submitted copies and remove copies that have lost visibility. */
+export const syncNow = withStoreLock(async function syncNow(binding, { signal } = {}) {
+  const store = loadStore(binding);
+  const reports = Object.values(store.reports)
+    .filter(entry => isSubmitted(entry.payload))
+    .map(({ payload }) => ({
+      id: payload.id,
+      content_hash: contentHash(payload.content),
+      revision: payload.revision,
+      dirty: false,
+      base_revision: payload.revision,
+    }));
   try {
-    await flushPending(binding, store);
-    const manifest = Object.entries(store.reports)
-      .filter(([key]) => /^\d+$/.test(key))
-      .map(([key, entry]) => ({
-        id: Number(key),
-        content_hash: entry.contentHash,
-        revision: entry.revision,
-        dirty: entry.dirty,
-        base_revision: entry.baseRevision,
-      }));
     const res = await serverFetch(binding, '/reports/sync/', {
-      method: 'POST',
-      body: JSON.stringify({ reports: manifest }),
+      method: 'POST', body: JSON.stringify({ mode: 'published_only', reports }),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000),
     });
-    if (!res.ok) {
-      store.online = true;
-      store.lastError = res.data?.error?.detail || `HTTP ${res.status}`;
-      // Revoked or expired token: keep the cache, ask for re-authorization.
-      store.authExpired = res.data?.error?.code === 'authentication_failed' || res.status === 401;
-    } else {
-      store.online = true;
+    store.online = true;
+    store.authExpired = res.data?.error?.code === 'authentication_failed' || res.status === 401;
+    if (res.ok && Array.isArray(res.data?.tasks)) {
       store.lastError = '';
-      store.authExpired = false;
-      for (const task of res.data.tasks || []) applyTask(store, task);
+      for (const task of res.data.tasks) {
+        if (task.action === 'pull') cacheSubmitted(store, task.report);
+        if (task.action === 'delete' && isSubmitted(store.reports[String(task.id)]?.payload)) {
+          delete store.reports[String(task.id)];
+        }
+      }
       store.lastSync = new Date().toISOString();
-      // Flush again: pull-merges may have queued clean merges.
-      await flushPending(binding, store);
+    } else {
+      store.lastError = res.data?.error?.detail || `HTTP ${res.status}`;
     }
   } catch (error) {
-    if (error instanceof NetworkError) {
-      store.online = false;
-    } else {
-      store.lastError = String(error?.message || error);
-    }
+    if (!(error instanceof NetworkError)) throw error;
+    store.online = false;
   }
   saveStore(store);
   return store;
-}
+});
 
 export function reportDetail(entry) {
-  const serverIds = new Set((entry.payload.summary_records ?? []).map(record => record.id));
-  const records = effectiveSummaryRecords(entry);
-  const content = entry.dirty && entry.payload.status === 'draft' ? entry.localContent : entry.payload.content;
+  const records = summaryRecords(entry);
+  const { payload } = entry;
+  const isDraft = payload.status === 'draft';
   const compiledIds = Array.isArray(entry.lastCompiledRecordIds) ? entry.lastCompiledRecordIds : [];
   const compiledSet = new Set(compiledIds);
-  const uncompiledCount = entry.payload.status === 'draft' && (content || '').trim()
+  const uncompiledCount = isDraft && payload.content.trim()
     ? records.filter(record => !compiledSet.has(record.id)).length
     : 0;
   return {
-    ...entry.payload,
-    content,
-    local_only: !/^\d+$/.test(String(entry.payload.id)),
-    dirty: Boolean(entry.dirty || entry.recordsDirty),
-    has_conflict: Boolean(entry.conflict),
-    conflict: entry.conflict,
+    ...payload,
+    local_only: isDraft,
     summary_records: records,
     summary_count: records.length,
-    summary_records_pending: records.filter(record => !serverIds.has(record.id)).length,
-    can_undo_compile: Boolean(entry.payload.status === 'draft' && entry.lastCompiledBackup),
+    can_undo_compile: Boolean(isDraft && entry.lastCompiledBackup),
     last_compiled_at: entry.lastCompiledAt || null,
     last_compiled_model: entry.lastCompiledModel || '',
     compiled_record_ids: compiledIds,
@@ -698,125 +524,119 @@ export function listPayloads(store) {
   return Object.values(store.reports)
     .map(entry => {
       const { summary_records, ...payload } = entry.payload;
-      const content = entry.dirty && payload.status === 'draft' ? entry.localContent : payload.content;
-      const records = effectiveSummaryRecords(entry);
       return {
         ...payload,
-        content,
-        local_only: !/^\d+$/.test(String(payload.id)),
-        dirty: Boolean(entry.dirty || entry.recordsDirty),
-        has_conflict: Boolean(entry.conflict),
-        summary_count: records.length || payload.summary_count || 0,
-        has_content: Boolean((content || '').trim()),
+        previous_ids: entry.previousIds ?? [],
+        local_only: payload.status === 'draft',
+        summary_count: summary_records?.length ?? payload.summary_count ?? 0,
+        has_content: Boolean((payload.content || '').trim()),
       };
     })
     .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
 }
 
-function queueCreate(store, { period, content, project, summaryRecords = [] }) {
-  const key = `local-${randomBytes(6).toString('hex')}`;
+function addDraft(store, binding, { period, content, project }) {
+  const id = `local-${randomUUID()}`;
   const now = new Date().toISOString();
-  const payload = {
-    id: key,
-    author: { id: 0, username: store.username, full_name: '' },
-    period,
-    project: null,
-    status: 'draft',
-    status_display: '草稿（待同步）',
-    revision: 0,
-    submitted_at: null,
-    created_at: now,
-    updated_at: now,
-    feedback_count: 0,
-    summary_count: summaryRecords.length,
-    content,
-    summary_records: [],
-    feedback: [],
+  const draft = {
+    payload: {
+      id,
+      author: { id: binding.userId ?? 0, username: binding.username, full_name: binding.fullName ?? '' },
+      period,
+      project: project == null ? null : { id: project },
+      status: 'draft',
+      status_display: '本地草稿',
+      revision: 0,
+      submitted_at: null,
+      created_at: now,
+      updated_at: now,
+      feedback_count: 0,
+      content,
+      summary_records: [],
+      feedback: [],
+    },
   };
-  store.reports[key] = {
-    ...entryFromPayload(payload),
-    localSummaryRecords: [...summaryRecords],
-    recordsDirty: summaryRecords.length > 0,
-    baseContent: '',
-    dirty: true,
-    localContent: content,
-  };
-  store.pending.push({
-    op: 'create',
-    key,
-    period,
-    content,
-    project: project || null,
-    ...(summaryRecords.length ? { summaryRecords: [...summaryRecords] } : {}),
-  });
-  return key;
+  store.reports[id] = draft;
+  return draft;
 }
 
-/** Local-first draft creation. */
-export const createDraft = withStoreLock(async function createDraft(binding, { period, content, project }) {
-  const store = loadStore(binding);
-  try {
-    const res = await serverFetch(binding, '/reports/', {
-      method: 'POST',
-      body: JSON.stringify({ period, content, ...(project ? { project } : {}) }),
-    });
-    if (res.ok) {
-      store.online = true;
-      store.reports[String(res.data.id)] = entryFromPayload(res.data);
-      store.lastSync = new Date().toISOString();
-      saveStore(store);
-      return { status: 201, payload: res.data };
-    }
-    store.online = true;
-    saveStore(store);
-    return { status: res.status, payload: res.data };
-  } catch (error) {
-    if (!(error instanceof NetworkError)) throw error;
-    store.online = false;
-    const key = queueCreate(store, { period, content, project });
-    store.reports[key].payload.status_display = '草稿（离线）';
-    saveStore(store);
-    return { status: 201, payload: reportDetail(store.reports[key]) };
-  }
-});
+function ownPeriodEntries(store, binding, period) {
+  return Object.values(store.reports).filter(entry =>
+    entry.payload.period === period && isOwnReport(entry.payload, binding));
+}
 
-function queueDraftEdit(store, key, content, { summaryRecords } = {}) {
-  const entry = store.reports[key];
-  entry.localContent = content;
-  entry.dirty = true;
-  if (summaryRecords !== undefined) {
-    entry.localSummaryRecords = [...summaryRecords];
-    entry.recordsDirty = true;
-  }
-  entry.payload = {
-    ...entry.payload,
-    content,
-    ...(summaryRecords !== undefined ? { summary_count: summaryRecords.length } : {}),
+function updateDraft(entry, fields) {
+  Object.assign(entry.payload, fields, {
+    revision: entry.payload.revision + 1,
     updated_at: new Date().toISOString(),
-  };
-  entry.conflict = null;
-  queueEdit(store, key);
+  });
 }
-
-/** Local-first draft edit. */
-export const editDraft = withStoreLock(async function editDraft(binding, id, content) {
-  const store = loadStore(binding);
-  const key = String(id);
-  const entry = store.reports[key];
-  if (!entry) return { status: 404, payload: { error: { code: 'not_found', detail: '本地无此进展' } } };
-  if (entry.payload.status !== 'draft') {
-    return { status: 400, payload: { error: { code: 'not_draft', detail: '仅草稿可编辑' } } };
-  }
-  entry.lastCompiledBackup = null;
-  queueDraftEdit(store, key, content);
-  saveStore(store);
-  const createdIds = await flushPending(binding, store);
-  saveStore(store);
-  return { status: 200, payload: reportDetail(store.reports[createdIds.get(key) ?? key]) };
-});
 
 function reportError(status, code, detail) {
   return { status, payload: { error: { code, detail } } };
+}
+
+function revisionError(entry, expectedRevision) {
+  if (expectedRevision === undefined || expectedRevision === entry.payload.revision) return null;
+  return {
+    status: 409,
+    payload: { error: {
+      code: 'revision_conflict', detail: '草稿已有更新，请刷新后重试', snapshot: reportDetail(entry),
+    } },
+  };
+}
+
+function invalidContent(content) {
+  if (typeof content !== 'string' || content.includes('\0') || !content.isWellFormed()) {
+    return reportError(400, 'invalid_content', '进展正文应为有效文本');
+  }
+}
+
+export const createDraft = withStoreLock(function createDraft(binding, { period, content = '', project = null }) {
+  if (typeof period !== 'string' || !period.trim() || period.trim().length > 20) {
+    return reportError(400, 'invalid_period', '请选择教学周');
+  }
+  if (project !== null && (!Number.isSafeInteger(project) || project <= 0)) {
+    return reportError(400, 'invalid_project', '项目编号应为正整数或空值');
+  }
+  const error = invalidContent(content);
+  if (error) return error;
+  period = period.trim();
+  const store = loadStore(binding);
+  if (ownPeriodEntries(store, binding, period).length) {
+    return reportError(409, 'period_exists', '该教学周已有本地草稿或已提交的进展');
+  }
+  const draft = addDraft(store, binding, { period, content, project });
+  saveStore(store);
+  return { status: 201, payload: reportDetail(draft) };
+});
+
+export const editDraft = withStoreLock(function editDraft(binding, id, content, { expectedRevision } = {}) {
+  const store = loadStore(binding);
+  const entry = findReport(store, id);
+  if (!isOwnReport(entry?.payload, binding)) return reportError(404, 'report_not_found', '本地无此进展');
+  if (entry.payload.status !== 'draft') return reportError(400, 'not_draft', '仅草稿可编辑');
+  const error = revisionError(entry, expectedRevision) || invalidContent(content);
+  if (error) return error;
+  entry.lastCompiledBackup = null;
+  updateDraft(entry, { content });
+  saveStore(store);
+  return { status: 200, payload: reportDetail(entry) };
+});
+
+function appendSummary(store, binding, period, record) {
+  const entries = ownPeriodEntries(store, binding, period);
+  let draft = entries.find(entry => entry.payload.status === 'draft');
+  if (!draft && entries.length) {
+    return { error: reportError(409, 'report_submitted', '该周期已提交，无法新建草稿并补记片段') };
+  }
+  draft ??= addDraft(store, binding, { period, content: '' });
+  const records = summaryRecords(draft);
+  if (records.length >= 100) {
+    return { error: reportError(400, 'too_many_summary_records', '单周过程记录已达上限（100 条），请先清理旧片段') };
+  }
+  updateDraft(draft, { summary_records: [...records, record] });
+  return { draft };
 }
 
 /** Save a conversation progress fragment into the teaching week's summary pool
@@ -829,41 +649,15 @@ export const saveReportSummary = withStoreLock(async function saveReportSummary(
   if (summaryCheckpoint(store, binding, sessionId)?.seq !== checkpoint?.seq) {
     return reportError(409, 'summary_checkpoint_changed', '已有另一条总结写入草稿，请重新总结最新对话');
   }
-  await syncStore(binding, store);
-  const samePeriod = Object.values(store.reports).filter(entry =>
-    entry.payload.author?.username === binding.username && entry.payload.period === period);
-  if (samePeriod.some(entry => entry.payload.status !== 'draft')) {
-    return reportError(409, 'report_submitted', '该周期已有已提交进展，不能追加对话片段');
-  }
-  const draft = samePeriod.find(entry => entry.payload.status === 'draft');
-  if (draft?.conflict) {
-    return reportError(409, 'report_conflict', '该周期草稿有待解决冲突，请先处理');
-  }
-  let key;
-  if (draft) {
-    key = String(draft.payload.id);
-    const currentContent = draft.dirty ? draft.localContent : (draft.payload.content ?? '');
-    const nextRecords = [...effectiveSummaryRecords(draft), record];
-    if (nextRecords.length > 100) {
-      return reportError(400, 'too_many_summary_records', '单周过程记录已达上限（100 条），请先清理旧片段');
-    }
-    queueDraftEdit(store, key, currentContent, { summaryRecords: nextRecords });
-  } else {
-    key = queueCreate(store, {
-      period,
-      content: '',
-      summaryRecords: [record],
-    });
-  }
+  const { draft, error } = appendSummary(store, binding, period, record);
+  if (error) return error;
   const saved = { seq: record.to_seq, turn: toTurn, period, updatedAt: record.created_at };
   (store.summaryCheckpoints ??= {})[summaryKey(sessionId)] = saved;
   if (cwd && sessionId && sessionId !== 'manual') {
     (store.sessionWorkspaces ??= {})[sessionId] = String(cwd).trim();
   }
   saveStore(store);
-  const createdIds = await flushPending(binding, store);
-  saveStore(store);
-  const report = reportDetail(store.reports[createdIds.get(key) ?? key]);
+  const report = reportDetail(draft);
   return { status: 200, payload: { report, checkpoint: { ...saved, reportId: String(report.id) } } };
 });
 
@@ -873,16 +667,6 @@ export const addManualSummary = withStoreLock(async function addManualSummary(bi
   if (!text) return reportError(400, 'empty_summary', '请输入要记录的进展内容');
   if (text.length > 12000) return reportError(400, 'invalid_summary', '单条记录不能超过 12000 字');
   const store = loadStore(binding);
-  await syncStore(binding, store);
-  const samePeriod = Object.values(store.reports).filter(entry =>
-    entry.payload.author?.username === binding.username && entry.payload.period === period);
-  if (samePeriod.some(entry => entry.payload.status !== 'draft')) {
-    return reportError(409, 'report_submitted', '该周期已提交，不能再补记片段');
-  }
-  const draft = samePeriod.find(entry => entry.payload.status === 'draft');
-  if (draft?.conflict) {
-    return reportError(409, 'report_conflict', '该周期草稿有待解决冲突，请先处理');
-  }
   const record = {
     id: randomUUID(),
     session_id: 'manual',
@@ -893,57 +677,40 @@ export const addManualSummary = withStoreLock(async function addManualSummary(bi
     model: 'manual',
     summary: text,
   };
-  let key;
-  if (draft) {
-    key = String(draft.payload.id);
-    const currentContent = draft.dirty ? draft.localContent : (draft.payload.content ?? '');
-    const nextRecords = [...effectiveSummaryRecords(draft), record];
-    if (nextRecords.length > 100) {
-      return reportError(400, 'too_many_summary_records', '单周过程记录已达上限（100 条），请先清理旧片段');
-    }
-    queueDraftEdit(store, key, currentContent, { summaryRecords: nextRecords });
-  } else {
-    key = queueCreate(store, { period, content: '', summaryRecords: [record] });
-  }
+  const { draft, error } = appendSummary(store, binding, period, record);
+  if (error) return error;
   saveStore(store);
-  const createdIds = await flushPending(binding, store);
-  saveStore(store);
-  const report = reportDetail(store.reports[createdIds.get(key) ?? key]);
+  const report = reportDetail(draft);
   return { status: 200, payload: { report, record } };
 });
 
 /** Remove one unwanted progress fragment from a draft week. */
 export const removeReportSummary = withStoreLock(async function removeReportSummary(binding, id, recordId) {
   const store = loadStore(binding);
-  const key = String(id);
-  const entry = store.reports[key];
-  if (!entry || entry.payload.author?.username !== binding.username) {
+  const entry = findReport(store, id);
+  if (!isOwnReport(entry?.payload, binding)) {
     return reportError(404, 'report_not_found', '本地无此进展');
   }
   if (entry.payload.status !== 'draft') {
     return reportError(409, 'report_submitted', '已提交的进展不能删除过程记录');
   }
-  if (entry.conflict) {
-    return reportError(409, 'report_conflict', '该草稿有待解决冲突，请先处理');
-  }
-  const current = effectiveSummaryRecords(entry);
+  const current = summaryRecords(entry);
   const removed = current.find(record => record.id === recordId);
   if (!removed) {
     return reportError(404, 'summary_not_found', '未找到对应的过程片段');
   }
-  const next = current.filter(record => record.id !== recordId);
-  const content = entry.dirty ? entry.localContent : (entry.payload.content ?? '');
-  queueDraftEdit(store, key, content, { summaryRecords: next });
+  updateDraft(entry, { summary_records: current.filter(record => record.id !== recordId) });
   // If the deleted fragment was the latest checkpoint for its DSH session,
   // roll back the checkpoint so the user can re-summarize those turns cleanly.
   if (removed.session_id && removed.session_id !== 'manual') {
     const ckKey = summaryKey(removed.session_id);
-    const ck = store.summaryCheckpoints?.[ckKey];
+    const ck = summaryCheckpoint(store, binding, removed.session_id);
     if (ck && Number(ck.seq) === Number(removed.to_seq)) {
       let prev = null;
+      store.summaryCheckpoints ??= {};
       for (const other of Object.values(store.reports)) {
-        if (other.payload?.author?.username !== binding.username) continue;
-        for (const rec of effectiveSummaryRecords(other)) {
+        if (!isOwnReport(other.payload, binding)) continue;
+        for (const rec of summaryRecords(other)) {
           if (rec?.session_id !== removed.session_id) continue;
           if (!prev || Number(rec.to_seq || 0) > Number(prev.rec.to_seq || 0)) {
             prev = { rec, period: other.payload?.period || '' };
@@ -958,35 +725,31 @@ export const removeReportSummary = withStoreLock(async function removeReportSumm
           updatedAt: prev.rec.created_at,
         };
       } else {
-        delete store.summaryCheckpoints[ckKey];
+        // A null value prevents a deleted legacy checkpoint from resurfacing.
+        store.summaryCheckpoints[ckKey] = null;
       }
     }
   }
   saveStore(store);
-  const createdIds = await flushPending(binding, store);
-  saveStore(store);
-  return { status: 200, payload: reportDetail(store.reports[createdIds.get(key) ?? key]) };
+  return { status: 200, payload: reportDetail(entry) };
 });
 
 /** Save a synthesized weekly report body while keeping a 1-step local undo backup. */
 export const saveCompiledReport = withStoreLock(async function saveCompiledReport(binding, id, {
-  content, recordIds, provider, model,
+  content, recordIds, provider, model, expectedRevision,
 }) {
   const store = loadStore(binding);
-  const key = String(id);
-  const entry = store.reports[key];
-  if (!entry || entry.payload.author?.username !== binding.username) {
+  const entry = findReport(store, id);
+  if (!isOwnReport(entry?.payload, binding)) {
     return reportError(404, 'report_not_found', '本地无此进展');
   }
   if (entry.payload.status !== 'draft') {
     return reportError(409, 'report_submitted', '该周期已提交，不能覆盖周报正文');
   }
-  if (entry.conflict) {
-    return reportError(409, 'report_conflict', '该草稿有待解决冲突，请先处理');
-  }
-  const previousContent = entry.dirty ? (entry.localContent ?? '') : (entry.payload.content ?? '');
+  const error = revisionError(entry, expectedRevision);
+  if (error) return error;
   entry.lastCompiledBackup = {
-    content: previousContent,
+    content: entry.payload.content,
     previousRecordIds: Array.isArray(entry.lastCompiledRecordIds) ? [...entry.lastCompiledRecordIds] : [],
     previousCompiledAt: entry.lastCompiledAt || null,
     previousCompiledModel: entry.lastCompiledModel || '',
@@ -994,26 +757,20 @@ export const saveCompiledReport = withStoreLock(async function saveCompiledRepor
   entry.lastCompiledRecordIds = [...recordIds];
   entry.lastCompiledAt = new Date().toISOString();
   entry.lastCompiledModel = `${provider}/${model}`;
-  queueDraftEdit(store, key, content);
+  updateDraft(entry, { content });
   saveStore(store);
-  const createdIds = await flushPending(binding, store);
-  saveStore(store);
-  return { status: 200, payload: reportDetail(store.reports[createdIds.get(key) ?? key]) };
+  return { status: 200, payload: reportDetail(entry) };
 });
 
 /** Revert the draft body to the exact text saved right before the last AI compile. */
 export const undoCompiledReport = withStoreLock(async function undoCompiledReport(binding, id) {
   const store = loadStore(binding);
-  const key = String(id);
-  const entry = store.reports[key];
-  if (!entry || entry.payload.author?.username !== binding.username) {
+  const entry = findReport(store, id);
+  if (!isOwnReport(entry?.payload, binding)) {
     return reportError(404, 'report_not_found', '本地无此进展');
   }
   if (entry.payload.status !== 'draft') {
     return reportError(409, 'report_submitted', '已提交的进展无法撤销提炼');
-  }
-  if (entry.conflict) {
-    return reportError(409, 'report_conflict', '该草稿有待解决冲突，请先处理');
   }
   const backup = entry.lastCompiledBackup;
   if (!backup) {
@@ -1023,86 +780,57 @@ export const undoCompiledReport = withStoreLock(async function undoCompiledRepor
   entry.lastCompiledAt = backup.previousCompiledAt ?? null;
   entry.lastCompiledModel = backup.previousCompiledModel ?? '';
   entry.lastCompiledBackup = null;
-  queueDraftEdit(store, key, backup.content ?? '');
-  saveStore(store);
-  const createdIds = await flushPending(binding, store);
-  saveStore(store);
-  return { status: 200, payload: reportDetail(store.reports[createdIds.get(key) ?? key]) };
-});
-
-/** Conflict resolution: choice local|server|custom (content required for custom). */
-export const resolveConflict = withStoreLock(async function resolveConflict(binding, id, { choice, content }) {
-  const store = loadStore(binding);
-  const key = String(id);
-  const entry = store.reports[key];
-  if (!entry?.conflict) return { status: 404, payload: { error: { code: 'no_conflict', detail: '无待解决冲突' } } };
-  const picked = choice === 'local' ? entry.conflict.local
-    : choice === 'server' ? entry.conflict.server
-      : content;
-  if (typeof picked !== 'string') {
-    return { status: 400, payload: { error: { code: 'invalid_choice', detail: 'choice 应为 local/server/custom' } } };
-  }
-  entry.localContent = picked;
-  entry.conflict = null;
-  entry.dirty = true;
-  entry.payload = { ...entry.payload, content: picked };
-  queueEdit(store, key);
-  try {
-    await flushPending(binding, store);
-    store.online = true;
-  } catch (error) {
-    if (error instanceof NetworkError) store.online = false;
-  }
+  updateDraft(entry, { content: backup.content ?? '' });
   saveStore(store);
   return { status: 200, payload: reportDetail(entry) };
 });
 
-/** Submit from either the workbench or the agent tool. */
+/** Submit exactly one local snapshot via the atomic server endpoint. */
 export const submitReport = withStoreLock(async function submitReport(binding, id, { signal } = {}) {
   const store = loadStore(binding);
-  const key = String(id);
-  if (!/^\d+$/.test(key)) {
-    return reportError(409, 'report_unsynced', '请先同步草稿，再提交进展');
-  }
-  if (store.reports[key]?.dirty) {
-    await syncStore(binding, store);
-  }
-  const entry = store.reports[key];
-  if (entry?.dirty && entry.payload.status === 'draft') {
-    return store.online
-      ? reportError(409, 'report_unsynced', '请先同步草稿并处理冲突，再提交进展')
-      : reportError(503, 'offline_required', '提交进展需要在线连接');
-  }
-  const records = effectiveSummaryRecords(entry);
-  const path = `/reports/${id}/`;
-  const body = entry ? { revision: entry.revision } : {};
+  const entry = findReport(store, id);
+  if (!isOwnReport(entry?.payload, binding)) return reportError(404, 'report_not_found', '本地无此进展');
+  if (isSubmitted(entry.payload)) return { status: 200, payload: reportDetail(entry) };
+  const body = {
+    period: entry.payload.period,
+    project: projectId(entry.payload.project),
+    content: entry.payload.content,
+    summary_records: summaryRecords(entry),
+  };
+  let submitted;
   try {
-    if (records.length) {
-      // Older servers silently ignore extra fields on submit. Check support
-      // before issuing the irreversible state transition.
-      const current = await serverFetch(binding, path, { signal });
-      if (!current.ok) return { status: current.status, payload: current.data, text: current.text };
-      if (!Array.isArray(current.data?.summary_records)) {
-        return reportError(409, 'summary_records_unsupported', '工作台服务器尚不支持总结记录，请在服务器升级后提交');
-      }
-      body.summary_records = records;
-    }
-    const submitted = await serverFetch(binding, `${path}submit/`, {
-      method: 'POST', body: JSON.stringify(body), signal,
+    submitted = await serverFetch(binding, '/reports/submit/', {
+      method: 'POST', body: JSON.stringify(body),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000),
     });
-    if (!submitted.ok) return { status: submitted.status, payload: submitted.data, text: submitted.text };
-    const received = new Map((submitted.data?.summary_records ?? []).map(record => [record.id, record]));
-    if (records.some(record => !received.has(record.id))) {
-      return reportError(502, 'summary_records_unconfirmed', '服务器未确认总结记录，请查看提交状态后重试');
-    }
-    store.reports[key] = entryFromPayload(submitted.data, entry);
-    store.online = true;
-    saveStore(store);
-    return { status: submitted.status, payload: reportDetail(store.reports[key]) };
   } catch (error) {
     if (!(error instanceof NetworkError)) throw error;
-    return reportError(503, 'offline_required', '暂时无法连接服务器，请检查提交状态后重试');
+    return reportError(503, 'offline_required', '未收到提交结果。本机草稿已保留，可以重试');
   }
+  if (!submitted.ok) {
+    const snapshot = submitted.data?.error?.snapshot;
+    if (submitted.status === 409 && isOwnReport(snapshot, binding) && isSubmitted(snapshot)) {
+      cacheSubmitted(store, snapshot);
+      saveStore(store);
+    }
+    return { status: submitted.status, payload: submitted.data, text: submitted.text };
+  }
+  const payload = submitted.data;
+  if (![200, 201].includes(submitted.status) || !isOwnReport(payload, binding) || !isSubmitted(payload)
+      || !Number.isSafeInteger(payload.id) || payload.id <= 0 || !payload.period
+      || payload.content !== body.content || projectId(payload.project) !== body.project
+      || !isDeepStrictEqual(payload.summary_records, body.summary_records)) {
+    return reportError(502, 'submission_unconfirmed', '服务器未确认完整周报。本机草稿已保留，可以重试');
+  }
+  const localId = entry.payload.id;
+  const cached = store.reports[String(payload.id)];
+  const previousIds = [...new Set([localId, ...(entry.previousIds ?? []), ...(cached?.previousIds ?? [])])];
+  delete store.reports[localId];
+  store.reports[String(payload.id)] = submittedEntry(payload, previousIds);
+  store.online = true;
+  store.authExpired = false;
+  saveStore(store);
+  return { status: submitted.status, payload: reportDetail(store.reports[String(payload.id)]) };
 });
 
 /** Write the Markdown export under ~/.aecpt/exports; return its path. */
@@ -1126,8 +854,8 @@ export function exportMarkdown(store) {
   for (const item of listPayloads(store)) {
     lines.push(`## ${item.period_label || item.period} · ${item.author?.full_name || item.author?.username || ''}（#${item.id}）`);
     lines.push('');
-    lines.push(`状态：${item.status_display}${item.dirty ? ' · 含未同步修改' : ''}${item.has_conflict ? ' · 含待解决冲突' : ''}`);
-    if (item.project) lines.push(`项目：${item.project.name || item.project}`);
+    lines.push(`状态：${item.status_display}`);
+    if (item.project) lines.push(`项目：${item.project.name || `#${item.project.id}`}`);
     lines.push('');
     lines.push(item.content || '（正文为空）');
     lines.push('');

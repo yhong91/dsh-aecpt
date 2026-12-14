@@ -258,11 +258,12 @@ test('library proxy routes, submission relay and agent tool', async t => {
   assert.equal(res.status, 409);
 
   // JSON pass-through follows the allowlist; review endpoints stay closed.
-  res = await call('/library/papers/?q=aesthetic&tag=%E7%BE%8E%E5%AD%A6');
+  res = await call('/library/papers/?display=1&q=aesthetic&tag=%E7%BE%8E%E5%AD%A6');
   assert.equal(res.status, 200);
-  assert.equal(received.at(-1).search, '?q=aesthetic&tag=%E7%BE%8E%E5%AD%A6');
+  assert.equal(received.at(-1).search, '?display=1&q=aesthetic&tag=%E7%BE%8E%E5%AD%A6');
   assert.equal((await call('/library/papers/3/', { method: 'DELETE' })).status, 204);
-  assert.equal((await call('/library/submissions/')).status, 200);
+  assert.equal((await call('/library/submissions/?display=1')).status, 200);
+  assert.equal(received.at(-1).search, '?display=1');
   assert.equal((await call('/library/export/?ids=3')).status, 200);
   for (const [path, method] of [['/library/reviews/', 'GET'], ['/library/papers/3/review/', 'POST'], ['/library/papers/3/', 'PUT'],
     ['/library/export/', 'POST'], ['/library/papers/abc/', 'GET'], ['/library/other', 'GET']]) {

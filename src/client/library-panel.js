@@ -1,4 +1,6 @@
 import React from 'react';
+import { PaperActions, ReadPaper, libraryPath } from './paper-reader.js';
+import { citationMessage, citeFailureMessage, resolveSelectedPapers, CITE_SELECTION_MAX } from '../host/citation.js';
 
 const h = React.createElement;
 const { useCallback, useEffect, useRef, useState } = React;
@@ -21,6 +23,17 @@ function authorsText(list) {
   return list.length > 4 ? list.slice(0, 3).join(', ') + ' 等' : list.join(', ');
 }
 const metaLine = paper => [authorsText(paper.authors), paper.year, paper.venue].filter(Boolean).join(' · ');
+
+function PaperSource({ paper, suffix }) {
+  const display = paper.library_display;
+  const grade = display?.journal_rank;
+  const label = display?.preprint ? '预印本' : grade?.rank && `福师大 ${grade.rank}`;
+  const meta = [metaLine(paper), suffix].filter(Boolean).join(' · ');
+  if (!meta && !label) return null;
+  return h('p', { className: 'aecpt-wb-paper-meta' },
+    meta,
+    label && h('span', { className: 'aecpt-wb-chip aecpt-wb-journal-rank', title: grade?.source }, label));
+}
 
 function statusChip(status) {
   const [label, tone] = STATUS[status] || [status, ''];
@@ -74,10 +87,9 @@ function Facts({ rows }) {
 
 const extLink = (href, text) => h('a', { className: 'aecpt-wb-link', href, target: '_blank', rel: 'noreferrer' }, text);
 
-function PaperRow({ paper, selected, onSelect, busy, onDownload, onCopy }) {
+function PaperRow({ paper, bindingId, selected, onSelect, busy, onDownload, onCopy, onCite, citeLabel }) {
   const [open, setOpen] = useState(false);
   const detailId = `aecpt-paper-${paper.id}`;
-  const meta = metaLine(paper);
   return h('li', { className: 'aecpt-wb-paper' },
     h('div', { className: 'aecpt-wb-paper-head' },
       h('input', {
@@ -89,7 +101,8 @@ function PaperRow({ paper, selected, onSelect, busy, onDownload, onCopy }) {
           type: 'button', className: 'aecpt-wb-paper-title', 'aria-expanded': open, 'aria-controls': detailId,
           onClick: () => setOpen(!open),
         }, paper.title),
-        meta && h('p', { className: 'aecpt-wb-paper-meta' }, meta),
+        h(PaperSource, { paper }),
+        h(ReadPaper, { paper, bindingId }),
         paper.tags?.length > 0 && h('div', { className: 'aecpt-wb-paper-tags' },
           paper.tags.map(tag => h('span', { key: tag, className: 'aecpt-wb-chip' }, tag))))),
     open && h('div', { id: detailId, className: 'aecpt-wb-paper-detail' },
@@ -107,23 +120,29 @@ function PaperRow({ paper, selected, onSelect, busy, onDownload, onCopy }) {
         ],
       }),
       h('div', { className: 'aecpt-wb-entry-actions aecpt-wb-paper-actions' },
+        h(PaperActions, { paper }),
         h('button', { type: 'button', className: 'aecpt-wb-btn-ghost', disabled: busy, onClick: () => onDownload(paper) }, '下载 PDF'),
-        h('button', { type: 'button', className: 'aecpt-wb-btn-ghost', disabled: busy, onClick: () => onCopy(paper) }, '复制 BibTeX'))));
+        h('button', { type: 'button', className: 'aecpt-wb-btn-ghost', disabled: busy, onClick: () => onCopy(paper) }, '复制 BibTeX'),
+        onCite && h('button', { type: 'button', className: 'aecpt-wb-btn-ghost', disabled: busy, onClick: () => onCite(paper) }, citeLabel))));
 }
 
-function BibtexFallback({ text, onClose }) {
+function TextFallback({ text, onClose }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    if (text && ref.current) { ref.current.focus(); ref.current.select(); }
+  }, [text]);
   if (!text) return null;
-  return h('div', { className: 'aecpt-wb-card aecpt-wb-stack' },
+  return h('div', { className: 'aecpt-wb-card aecpt-wb-stack', role: 'alert' },
     h('div', { className: 'aecpt-wb-section-head' },
       h('h2', null, '无法写入剪贴板，请手动复制'),
       h('button', { type: 'button', className: 'aecpt-wb-btn-ghost', onClick: onClose }, '关闭')),
     h('textarea', {
-      className: 'aecpt-wb-input aecpt-wb-bibtex', readOnly: true, value: text, rows: 8, 'aria-label': 'BibTeX 文本',
+      ref, className: 'aecpt-wb-input aecpt-wb-bibtex', readOnly: true, value: text, rows: 8, 'aria-label': '待复制文本',
       onFocus: e => e.target.select(),
     }));
 }
 
-function LibraryBrowser({ api, bindingId, active }) {
+function LibraryBrowser({ api, bindingId, active, sessionId, sendCitation }) {
   const [query, setQuery] = useState('');
   const [debounced, setDebounced] = useState('');
   const [tag, setTag] = useState('');
@@ -145,11 +164,7 @@ function LibraryBrowser({ api, bindingId, active }) {
     const current = ++seq.current;
     setLoading(true);
     try {
-      const params = new URLSearchParams();
-      if (debounced) params.set('q', debounced);
-      if (tag) params.set('tag', tag);
-      const qs = params.toString();
-      const rows = await api('/library/papers/' + (qs ? '?' + qs : ''));
+      const rows = await api(libraryPath({ q: debounced, tag }));
       if (current !== seq.current) return;
       setPapers(rows || []);
       setError('');
@@ -173,7 +188,7 @@ function LibraryBrowser({ api, bindingId, active }) {
     if (!result?.count) throw new Error('没有可导出的论文');
     return result;
   };
-  const copyBibtex = async (text, done) => {
+  const copyWithFallback = async (text, done) => {
     try {
       await copyText(text);
       setFallback('');
@@ -189,12 +204,47 @@ function LibraryBrowser({ api, bindingId, active }) {
   });
   const copyOne = paper => run(async () => {
     const result = await exportBibtex([paper.id]);
-    await copyBibtex(result.bibtex, '已复制 BibTeX');
+    await copyWithFallback(result.bibtex, '已复制 BibTeX');
   });
   const exportSelected = () => run(async () => {
     const result = await exportBibtex([...selected]);
     saveBlob(new Blob([result.bibtex], { type: 'application/x-bibtex;charset=utf-8' }), 'aecpt-library.bib');
-    await copyBibtex(result.bibtex, `已导出 ${result.count} 条 BibTeX：已复制到剪贴板并下载 aecpt-library.bib`);
+    await copyWithFallback(result.bibtex, `已导出 ${result.count} 条 BibTeX：已复制到剪贴板并下载 aecpt-library.bib`);
+  });
+
+  // Citations: with a bound Session the explicit button sends a real citation
+  // into that conversation; without one it copies. A failed send never claims
+  // success — it falls back to copying the same text (or a manual-copy box).
+  const canSend = Boolean(sessionId && sendCitation);
+  const citeLabel = canSend ? '引用到对话' : '复制引用';
+  const deliverCitation = async (text, sentNotice, copiedNotice) => {
+    if (canSend) {
+      const result = await sendCitation(text);
+      if (result.ok) { setFallback(''); setNotice(sentNotice); return; }
+      try {
+        await copyText(text);
+        setFallback('');
+        setNotice(`${citeFailureMessage(result)} 已改为复制引用文本到剪贴板。`);
+      } catch {
+        setFallback(text);
+        setError(`${citeFailureMessage(result)} 剪贴板也不可用，请手动复制下方引用文本。`);
+      }
+      return;
+    }
+    await copyWithFallback(text, copiedNotice);
+  };
+  const citeOne = paper => run(async () => {
+    // L5: one text for every path — conversation send, send-failure copy
+    // fallback, and no-session copy all use the same citation message.
+    const text = citationMessage([paper]);
+    await deliverCitation(text, `已引用到对话：《${paper.title}》`, '已复制引用');
+  });
+  const citeSelected = () => run(async () => {
+    // M1: cover ALL selected ids in the user's selection order (including
+    // choices from other searches), fetching any paper missing from the visible
+    // list; over the cap is refused explicitly, never silently truncated.
+    const chosen = await resolveSelectedPapers([...selected], papers, id => api(`/library/papers/${id}/`));
+    await deliverCitation(citationMessage(chosen), `已引用 ${chosen.length} 篇到对话`, `已复制 ${chosen.length} 篇引用`);
   });
   const toggle = (id, on) => setSelected(prev => {
     const next = new Set(prev);
@@ -226,7 +276,7 @@ function LibraryBrowser({ api, bindingId, active }) {
     error && h('div', { className: 'aecpt-wb-stack' },
       h('p', { className: 'aecpt-wb-error', role: 'alert' }, error),
       !papers && h('div', null, h('button', { type: 'button', className: 'aecpt-wb-btn-ghost', onClick: load }, '重试'))),
-    h(BibtexFallback, { text: fallback, onClose: () => setFallback('') }),
+    h(TextFallback, { text: fallback, onClose: () => setFallback('') }),
     papers && papers.length > 0 && h('div', { className: 'aecpt-wb-toolbar' },
       h('label', null,
         h('input', {
@@ -240,6 +290,10 @@ function LibraryBrowser({ api, bindingId, active }) {
         '全选当前结果'),
       h('span', { className: 'aecpt-wb-muted' }, `共 ${papers.length} 篇 · 已选 ${selected.size} 篇`),
       h('button', { type: 'button', className: 'aecpt-wb-btn', disabled: busy || !selected.size, onClick: exportSelected }, '导出所选 BibTeX'),
+      h('button', {
+        type: 'button', className: 'aecpt-wb-btn-ghost', disabled: busy || !selected.size, onClick: citeSelected,
+        title: `覆盖全部已选 ${selected.size} 篇（含其他搜索结果），一次最多 ${CITE_SELECTION_MAX} 篇`,
+      }, canSend ? '引用所选到对话' : '复制所选引用'),
       selected.size > 0 && h('button', { type: 'button', className: 'aecpt-wb-btn-ghost', disabled: busy, onClick: () => setSelected(new Set()) }, '清除选择')),
     h('div', { className: 'aecpt-wb-card' },
       !papers
@@ -247,6 +301,7 @@ function LibraryBrowser({ api, bindingId, active }) {
         : papers.length
           ? h('ol', { className: 'aecpt-wb-rows', 'aria-label': '公用库论文' }, papers.map(paper => h(PaperRow, {
             key: paper.id, paper, busy, selected: selected.has(paper.id), onSelect: toggle, onDownload: download, onCopy: copyOne,
+            onCite: citeOne, citeLabel, bindingId,
           })))
           : h('div', { className: 'aecpt-wb-empty' },
             debounced || tag
@@ -289,7 +344,7 @@ function SubmissionRow({ paper, api, onChanged, setNotice }) {
       statusChip(paper.status),
       h('div', { className: 'aecpt-wb-paper-main' },
         h('p', { className: 'aecpt-wb-submission-title' }, paper.title),
-        h('p', { className: 'aecpt-wb-paper-meta' }, [metaLine(paper), '提交于 ' + fmtDate(paper.submitted_at)].filter(Boolean).join(' · '))),
+        h(PaperSource, { paper, suffix: '提交于 ' + fmtDate(paper.submitted_at) })),
       (canEdit || canWithdraw) && h('div', { className: 'aecpt-wb-entry-actions' },
         canEdit && !editing && h('button', { type: 'button', className: 'aecpt-wb-btn-ghost', disabled: busy, onClick: () => setEditing(true) }, '编辑'),
         canWithdraw && (confirming
@@ -328,7 +383,7 @@ function MySubmissions({ api, active, reloadKey }) {
   const load = useCallback(async () => {
     const current = ++seq.current;
     try {
-      const rows = await api('/library/submissions/');
+      const rows = await api('/library/submissions/?display=1');
       if (current !== seq.current) return;
       setPapers(rows || []);
       setError('');
@@ -521,7 +576,7 @@ function SubmitForm({ api, onSubmitted }) {
 
 /** Shared paper library: browse approved papers, track own submissions,
  * and submit new papers for supervisor review. */
-export function LibraryPanel({ api, active, bindingId }) {
+export function LibraryPanel({ api, active, bindingId, sessionId, sendCitation }) {
   const [view, setView] = useState('browse');
   const [notice, setNotice] = useState('');
   const [mineKey, setMineKey] = useState(0);
@@ -540,7 +595,7 @@ export function LibraryPanel({ api, active, bindingId }) {
         onClick: () => { setView(key); setNotice(''); }, onKeyDown: event => onViewKey(event, index),
       }, label))),
     notice && h('div', { className: 'aecpt-wb-notice', role: 'status' }, h('span', null, notice)),
-    h('div', { hidden: view !== 'browse' }, h(LibraryBrowser, { api, bindingId, active: active && view === 'browse' })),
+    h('div', { hidden: view !== 'browse' }, h(LibraryBrowser, { api, bindingId, active: active && view === 'browse', sessionId, sendCitation })),
     h('div', { hidden: view !== 'mine' }, h(MySubmissions, { api, active: active && view === 'mine', reloadKey: mineKey })),
     h('div', { hidden: view !== 'submit' }, h(SubmitForm, {
       api,

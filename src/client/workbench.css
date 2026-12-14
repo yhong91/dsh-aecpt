@@ -910,6 +910,8 @@
   overflow-wrap: anywhere;
 }
 
+.aecpt-wb-paper-meta > .aecpt-wb-journal-rank { margin-inline-start: 6px; }
+
 .aecpt-wb-paper-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 
 .aecpt-wb-paper-detail {
@@ -1777,4 +1779,47 @@ body[data-ds-dark-theme] .aecpt-wb-modal { box-shadow: 0 16px 40px rgb(0 0 0 / 4
     width: 44px;
     min-height: 44px;
   }
+}
+
+/* Plugin update entry: a quiet brand-toned «新版本 ↑ vX» button in the header.
+   It appears only when the DSH plugin manager offers a newer stable version. */
+.aecpt-wb-update-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--aecpt-brand);
+  border-radius: 6px;
+  background: var(--aecpt-brand-soft);
+  color: var(--aecpt-brand);
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.aecpt-wb-update-btn:hover {
+  background: var(--aecpt-active);
+  color: var(--aecpt-brand-hover);
+}
+.aecpt-wb-update-label { font-weight: 600; }
+.aecpt-wb-update-version { font-variant-numeric: tabular-nums; }
+
+/* Quiet status entries that replace the update button while an update is in
+   flight, failed, waiting for a DSH restart, or possibly reloading (HMR). */
+.aecpt-wb-update-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--aecpt-border);
+  border-radius: 6px;
+  background: var(--aecpt-surface-2);
+  color: var(--aecpt-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+button.aecpt-wb-update-status { cursor: pointer; }
+button.aecpt-wb-update-status:hover { background: var(--aecpt-active); color: var(--aecpt-ink); }
+.aecpt-wb-update-status[data-tone='error'] {
+  border-color: var(--dsw-alias-state-error-primary);
+  color: var(--dsw-alias-state-error-primary);
 }

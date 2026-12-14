@@ -21,6 +21,7 @@ import { pipeline } from 'node:stream/promises'
 import { ProxyError } from './binding.js'
 import { FeedError, allTexts, assertPublicUrl, firstText, plainText } from './feeds.js'
 import { LIBRARY_DIR, storeKey } from './store.js'
+import { bearerHeaders } from './server-headers.js'
 
 export const MAX_PDF_BYTES = 50 * 1024 * 1024
 /** Host-side JSON body cap for submissions: base64 of a 50 MiB PDF plus metadata. */
@@ -341,7 +342,7 @@ export async function submitPaper(binding, { metadata, pdf, pdfName }) {
   try {
     response = await fetch(`${binding.serverUrl}/api/v1/library/papers/`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${binding.token}`, Accept: 'application/json' },
+      headers: { ...bearerHeaders(binding.token), Accept: 'application/json' },
       body: form,
       redirect: 'error',
       signal: AbortSignal.timeout(UPLOAD_TIMEOUT),
@@ -367,7 +368,7 @@ export async function streamPaperPdf(binding, id, res) {
     let upstream
     try {
       upstream = await fetch(`${binding.serverUrl}/api/v1/library/papers/${id}/pdf/`, {
-        headers: { Authorization: `Bearer ${binding.token}` }, redirect: 'error', signal: controller.signal,
+        headers: bearerHeaders(binding.token), redirect: 'error', signal: controller.signal,
       })
     } catch {
       throw new ProxyError(502, 'server_unreachable', '无法连接 AeCpt 服务器')
@@ -435,7 +436,7 @@ export async function downloadPaperPdf(binding, paper) {
   let response
   try {
     response = await fetch(`${binding.serverUrl}/api/v1/library/papers/${paper.id}/pdf/`, {
-      headers: { Authorization: `Bearer ${binding.token}` }, redirect: 'error', signal: AbortSignal.timeout(300_000),
+      headers: bearerHeaders(binding.token), redirect: 'error', signal: AbortSignal.timeout(300_000),
     })
   } catch {
     throw new Error('无法连接 AeCpt 服务器')

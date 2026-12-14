@@ -49,12 +49,10 @@ function WeekSection({ reports, academicPeriods, status, onOpenReport, onStartWe
   const [label, tone] = report ? (STATUS[report.status] || [report.status_display, '']) : ['未开始', 'danger'];
   const extras = [];
   if (!status.online) extras.push('离线模式');
-  if (report?.has_conflict) extras.push('有冲突待处理');
   if (report?.summary_count > 0) {
     extras.push(`已汇总 ${report.summary_count} 条过程片段` + (report.status === 'draft' && report.has_content === false ? ' · 待提炼周报' : ''));
   }
-  if (status.pendingCount) extras.push(`${status.pendingCount} 条修改待同步`);
-  else if (report?.dirty) extras.push('有未同步修改');
+  if (report?.local_only) extras.push('草稿保存在本机');
   const snippet = reportSnippet(report?.content)
     || (report?.summary_count > 0 ? `本周已汇集 ${report.summary_count} 条过程记录，打开即可一键 AI 提炼为完整周报。` : '');
 

@@ -115,7 +115,7 @@ test('reconnects resume the same account cache and require an explicit switch', 
   reportsOnline = false;
   const draft = await call('/reports/', { bindingId: firstBinding, body: { period: '26FA13W', content: '离线草稿' } });
   assert.equal(draft.status, 201);
-  assert.equal((await status()).pendingCount, 1);
+  assert.equal((await status()).draftCount, 1);
 
   // Disconnect keeps the cache and revokes the token.
   const disconnected = await call('/disconnect', { bindingId: firstBinding, body: {} });
@@ -123,14 +123,14 @@ test('reconnects resume the same account cache and require an explicit switch', 
   const offline = await status();
   assert.equal(offline.connected, false);
   assert.equal(offline.cachedAccount.fullName, '张三');
-  assert.equal(offline.cachedAccount.pendingCount, 1);
+  assert.equal(offline.cachedAccount.draftCount, 1);
 
   // A different account needs explicit confirmation; cancel discards its token.
   const other = await authorize('code-b1');
   assert.equal(other.response.status, 409);
   assert.equal(other.data.error.code, 'account_mismatch');
   assert.equal(other.data.previous.fullName, '张三');
-  assert.equal(other.data.previous.pendingCount, 1);
+  assert.equal(other.data.previous.draftCount, 1);
   assert.equal(other.data.incoming.fullName, '李四');
   assert.equal(records.size, 0);
   const cancelled = await call('/authorize/confirm', { body: { state: other.state, choice: 'cancel' } });
@@ -144,7 +144,7 @@ test('reconnects resume the same account cache and require an explicit switch', 
   assert.equal(again.response.status, 200);
   const resumed = await status();
   assert.equal(resumed.fullName, '张三');
-  assert.equal(resumed.pendingCount, 1);
+  assert.equal(resumed.draftCount, 1);
   assert.notEqual(resumed.bindingId, firstBinding);
 
   // A view still holding the old binding cannot act on the new one.
@@ -152,10 +152,10 @@ test('reconnects resume the same account cache and require an explicit switch', 
   assert.equal(stale.status, 409);
   assert.equal((await stale.json()).error.code, 'binding_changed');
 
-  // Clearing the cache with unsynced work needs an explicit discard.
+  // Clearing the cache with unsubmitted local drafts needs an explicit discard.
   const guarded = await call('/disconnect', { bindingId: resumed.bindingId, body: { clearCache: true } });
   assert.equal(guarded.status, 409);
-  assert.equal((await guarded.json()).work.pendingCount, 1);
+  assert.equal((await guarded.json()).work.draftCount, 1);
   const discarded = await call('/disconnect', { bindingId: resumed.bindingId, body: { clearCache: true, discardLocal: true } });
   assert.deepEqual(await discarded.json(), { connected: false, cacheKept: false });
   assert.equal((await status()).cachedAccount, null);
@@ -169,5 +169,5 @@ test('reconnects resume the same account cache and require an explicit switch', 
   assert.equal(switched.status, 200);
   const final = await status();
   assert.equal(final.fullName, '张三');
-  assert.equal(final.pendingCount, 0);
+  assert.equal(final.draftCount, 0);
 });
