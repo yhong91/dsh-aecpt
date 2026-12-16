@@ -37,7 +37,7 @@ function Answer({ item, source, reports, username, busy, onAppend, draftsByPaper
     preview && h('div', null, h('strong', null, '将加入周报的内容'), h(ReportMarkdown, { value: preview })),
     h('label', null, '目标草稿', h('select', { className: 'aecpt-wb-input', value: target, disabled: busy,
       onChange: e => update({ target: e.target.value }) },
-      h('option', { value: '' }, '新建草稿并选择教学周'),
+      h('option', { value: '' }, '新建草稿并选择日期'),
       drafts.map(row => h('option', { key: row.id, value: row.id }, row.period_label || row.period)))),
     h('button', { type: 'button', className: 'aecpt-wb-btn-ghost', disabled: busy || !preview || (!!target && !selected),
       onClick: () => onAppend(item, text, selected, discard) }, selected ? '追加并保存到本地草稿' : '带入新建草稿'),

@@ -9,6 +9,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { bearerHeaders } from './server-headers.js';
+import { entryDateOrDefault, isEntryDate, localDateKey } from './report-entry.js';
 
 const DATA_ROOT = join(homedir(), '.aecpt');
 const LEGACY_DATA_ROOT = join(homedir(), '.aecompute');
@@ -78,7 +79,7 @@ function emptyStore() {
     lastError: '',
     authExpired: false,
     reports: {},
-    reportStoreVersion: 2,
+    reportStoreVersion: 3,
   };
 }
 
@@ -103,8 +104,15 @@ export function loadStore(binding) {
   store.username = binding.username;
   store.userId = binding.userId ?? store.userId ?? null;
   store.serverInstance = binding.serverInstance ?? store.serverInstance ?? '';
-  if (store.reportStoreVersion !== 2) {
-    migrateReports(store);
+  if (store.reportStoreVersion !== 3) {
+    if (store.reportStoreVersion === 2) {
+      // v2 already has local ids and aliases; only add the dated identity.
+      migrateEntryIdentities(store);
+      store.reportStoreVersion = 3;
+    } else {
+      migrateReports(store);
+      migrateEntryIdentities(store);
+    }
     saveStore(store);
   }
   return store;
@@ -156,7 +164,7 @@ export function localWorkSummary(identity, store = loadStore(identity)) {
   return {
     cached: existsSync(storePath(identity)),
     draftCount: drafts.length,
-    unsubmittedSummaries: drafts.reduce((count, entry) => count + entry.payload.summary_records.length, 0),
+    unsubmittedSummaries: drafts.reduce((count, entry) => count + (entry.payload.summary_records?.length || 0), 0),
     lastSync: store.lastSync,
   };
 }
@@ -439,7 +447,26 @@ function migrateReports(store) {
   }
   store.reports = migrated;
   delete store.pending;
-  store.reportStoreVersion = 2;
+  store.reportStoreVersion = 3;
+}
+
+/** Preserve every v2 record while adding the stable identity needed by the
+ * dated multi-entry submit contract. Old published rows intentionally keep a
+ * null entry_date/client_id; only local drafts gain a stable retry key. */
+function migrateEntryIdentities(store) {
+  for (const entry of Object.values(store.reports ?? {})) {
+    const payload = entry?.payload;
+    if (!payload) continue;
+    const existingDate = payload.entry_date;
+    const existingClient = reportClientId(payload.client_id);
+    if (payload.status === 'draft') {
+      payload.entry_date = entryDateOrDefault(existingDate, payload.created_at || payload.updated_at || localDateKey());
+      payload.client_id = existingClient || `local-legacy-${randomUUID()}`;
+    } else {
+      payload.entry_date = isEntryDate(existingDate) ? existingDate : null;
+      payload.client_id = existingClient;
+    }
+  }
 }
 
 export function findReport(store, id) {
@@ -532,10 +559,14 @@ export function listPayloads(store) {
         has_content: Boolean((payload.content || '').trim()),
       };
     })
-    .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
+    .sort((a, b) =>
+      String(b.period || '').localeCompare(String(a.period || ''))
+      || String(b.entry_date || '').localeCompare(String(a.entry_date || ''))
+      || String(b.submitted_at || b.updated_at || b.created_at || '').localeCompare(String(a.submitted_at || a.updated_at || a.created_at || ''))
+      || String(b.id).localeCompare(String(a.id), undefined, { numeric: true }));
 }
 
-function addDraft(store, binding, { period, content, project }) {
+function addDraft(store, binding, { period, content, project, entryDate = localDateKey(), clientId }) {
   const id = `local-${randomUUID()}`;
   const now = new Date().toISOString();
   const draft = {
@@ -543,6 +574,8 @@ function addDraft(store, binding, { period, content, project }) {
       id,
       author: { id: binding.userId ?? 0, username: binding.username, full_name: binding.fullName ?? '' },
       period,
+      entry_date: entryDate,
+      client_id: reportClientId(clientId) || id,
       project: project == null ? null : { id: project },
       status: 'draft',
       status_display: '本地草稿',
@@ -558,11 +591,6 @@ function addDraft(store, binding, { period, content, project }) {
   };
   store.reports[id] = draft;
   return draft;
-}
-
-function ownPeriodEntries(store, binding, period) {
-  return Object.values(store.reports).filter(entry =>
-    entry.payload.period === period && isOwnReport(entry.payload, binding));
 }
 
 function updateDraft(entry, fields) {
@@ -592,9 +620,26 @@ function invalidContent(content) {
   }
 }
 
-export const createDraft = withStoreLock(function createDraft(binding, { period, content = '', project = null }) {
+function invalidClientId(clientId) {
+  return typeof clientId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(clientId);
+}
+
+function reportClientId(clientId) {
+  return typeof clientId === 'string' && !invalidClientId(clientId) ? clientId : null;
+}
+
+export const createDraft = withStoreLock(function createDraft(binding, {
+  period, content = '', project = null, entry_date = localDateKey(), client_id,
+}) {
   if (typeof period !== 'string' || !period.trim() || period.trim().length > 20) {
     return reportError(400, 'invalid_period', '请选择教学周');
+  }
+  if (!isEntryDate(entry_date)) {
+    return reportError(400, 'invalid_entry_date', '进展日期应为有效的 YYYY-MM-DD');
+  }
+  if (client_id !== undefined && client_id !== null
+      && (typeof client_id !== 'string' || invalidClientId(client_id))) {
+    return reportError(400, 'invalid_client_id', 'client_id 应为 1–64 个 ASCII 字母、数字或 . _ : -，且首字符为字母或数字');
   }
   if (project !== null && (!Number.isSafeInteger(project) || project <= 0)) {
     return reportError(400, 'invalid_project', '项目编号应为正整数或空值');
@@ -603,10 +648,9 @@ export const createDraft = withStoreLock(function createDraft(binding, { period,
   if (error) return error;
   period = period.trim();
   const store = loadStore(binding);
-  if (ownPeriodEntries(store, binding, period).length) {
-    return reportError(409, 'period_exists', '该教学周已有本地草稿或已提交的进展');
-  }
-  const draft = addDraft(store, binding, { period, content, project });
+  const draft = addDraft(store, binding, {
+    period, content, project, entryDate: entry_date, clientId: client_id,
+  });
   saveStore(store);
   return { status: 201, payload: reportDetail(draft) };
 });
@@ -624,34 +668,63 @@ export const editDraft = withStoreLock(function editDraft(binding, id, content, 
   return { status: 200, payload: reportDetail(entry) };
 });
 
-function appendSummary(store, binding, period, record) {
-  const entries = ownPeriodEntries(store, binding, period);
-  let draft = entries.find(entry => entry.payload.status === 'draft');
-  if (!draft && entries.length) {
-    return { error: reportError(409, 'report_submitted', '该周期已提交，无法新建草稿并补记片段') };
-  }
-  draft ??= addDraft(store, binding, { period, content: '' });
-  const records = summaryRecords(draft);
-  if (records.length >= 100) {
-    return { error: reportError(400, 'too_many_summary_records', '单周过程记录已达上限（100 条），请先清理旧片段') };
-  }
-  updateDraft(draft, { summary_records: [...records, record] });
-  return { draft };
+function ownEntries(store, binding) {
+  return Object.values(store.reports).filter(entry => isOwnReport(entry.payload, binding));
 }
 
-/** Save a conversation progress fragment into the teaching week's summary pool
- * without cluttering the final weekly report body (`content`). */
+function newestDraft(entries) {
+  // Object.values preserves insertion order. Reverse before the stable sort so
+  // records created within the same millisecond still prefer the newest one.
+  return entries.filter(entry => entry.payload.status === 'draft').reverse().sort((a, b) =>
+    String(b.payload.updated_at || b.payload.created_at || '').localeCompare(String(a.payload.updated_at || a.payload.created_at || '')))[0] || null;
+}
+
+/** Prefer an explicitly selected draft. Otherwise use today's latest draft in
+ * the requested week, creating a dated draft when none exists. Never fall back
+ * to an arbitrary older record from the same teaching week. */
+function appendSummary(store, binding, { period, record, entryDate = localDateKey(), reportId }) {
+  let draft;
+  if (reportId !== undefined && reportId !== null && reportId !== '') {
+    draft = findReport(store, reportId);
+    if (!isOwnReport(draft?.payload, binding)) {
+      return { error: reportError(404, 'report_not_found', '本地无此进展') };
+    }
+    if (draft.payload.status !== 'draft') {
+      return { error: reportError(409, 'report_submitted', '该进展记录已提交，无法补记片段') };
+    }
+  } else {
+    if (!isEntryDate(entryDate)) {
+      return { error: reportError(400, 'invalid_entry_date', '进展日期应为有效的 YYYY-MM-DD') };
+    }
+    const candidates = ownEntries(store, binding).filter(entry =>
+      entry.payload.status === 'draft' && entry.payload.period === period
+      && entry.payload.entry_date === entryDate);
+    draft = newestDraft(candidates);
+  }
+  if (!draft) {
+    draft = addDraft(store, binding, { period, entryDate, content: '' });
+  }
+  const records = summaryRecords(draft);
+  if (records.length >= 100) {
+    return { error: reportError(400, 'too_many_summary_records', '单份进展记录的过程片段已达上限（100 条），请先清理旧片段') };
+  }
+  updateDraft(draft, { summary_records: [...records, record] });
+  return { draft, entryDate: draft.payload.entry_date };
+}
+
+/** Save a conversation progress fragment into the selected or same-day record
+ * without cluttering its report body (`content`). */
 export const saveReportSummary = withStoreLock(async function saveReportSummary(binding, {
-  period, record, checkpoint, toTurn, cwd = '',
+  period, record, checkpoint, toTurn, cwd = '', entryDate = localDateKey(), reportId,
 }) {
   const store = loadStore(binding);
   const sessionId = record.session_id;
   if (summaryCheckpoint(store, binding, sessionId)?.seq !== checkpoint?.seq) {
     return reportError(409, 'summary_checkpoint_changed', '已有另一条总结写入草稿，请重新总结最新对话');
   }
-  const { draft, error } = appendSummary(store, binding, period, record);
+  const { draft, entryDate: savedDate, error } = appendSummary(store, binding, { period, record, entryDate, reportId });
   if (error) return error;
-  const saved = { seq: record.to_seq, turn: toTurn, period, updatedAt: record.created_at };
+  const saved = { seq: record.to_seq, turn: toTurn, period: draft.payload.period, entryDate: savedDate, reportId: String(draft.payload.id), updatedAt: record.created_at };
   (store.summaryCheckpoints ??= {})[summaryKey(sessionId)] = saved;
   if (cwd && sessionId && sessionId !== 'manual') {
     (store.sessionWorkspaces ??= {})[sessionId] = String(cwd).trim();
@@ -661,8 +734,10 @@ export const saveReportSummary = withStoreLock(async function saveReportSummary(
   return { status: 200, payload: { report, checkpoint: { ...saved, reportId: String(report.id) } } };
 });
 
-/** Add a manual progress snippet directly into the teaching week's pool. */
-export const addManualSummary = withStoreLock(async function addManualSummary(binding, { period, summary }) {
+/** Add a manual progress snippet to the selected or same-day record. */
+export const addManualSummary = withStoreLock(async function addManualSummary(binding, {
+  period, summary, entryDate = localDateKey(), reportId,
+}) {
   const text = String(summary ?? '').replaceAll('\0', '').toWellFormed().trim();
   if (!text) return reportError(400, 'empty_summary', '请输入要记录的进展内容');
   if (text.length > 12000) return reportError(400, 'invalid_summary', '单条记录不能超过 12000 字');
@@ -677,14 +752,14 @@ export const addManualSummary = withStoreLock(async function addManualSummary(bi
     model: 'manual',
     summary: text,
   };
-  const { draft, error } = appendSummary(store, binding, period, record);
+  const { draft, error } = appendSummary(store, binding, { period, record, entryDate, reportId });
   if (error) return error;
   saveStore(store);
   const report = reportDetail(draft);
   return { status: 200, payload: { report, record } };
 });
 
-/** Remove one unwanted progress fragment from a draft week. */
+/** Remove one unwanted progress fragment from a dated draft. */
 export const removeReportSummary = withStoreLock(async function removeReportSummary(binding, id, recordId) {
   const store = loadStore(binding);
   const entry = findReport(store, id);
@@ -734,7 +809,7 @@ export const removeReportSummary = withStoreLock(async function removeReportSumm
   return { status: 200, payload: reportDetail(entry) };
 });
 
-/** Save a synthesized weekly report body while keeping a 1-step local undo backup. */
+/** Save a synthesized report body while keeping a 1-step local undo backup. */
 export const saveCompiledReport = withStoreLock(async function saveCompiledReport(binding, id, {
   content, recordIds, provider, model, expectedRevision,
 }) {
@@ -744,7 +819,7 @@ export const saveCompiledReport = withStoreLock(async function saveCompiledRepor
     return reportError(404, 'report_not_found', '本地无此进展');
   }
   if (entry.payload.status !== 'draft') {
-    return reportError(409, 'report_submitted', '该周期已提交，不能覆盖周报正文');
+    return reportError(409, 'report_submitted', '该进展记录已提交，不能覆盖进展正文');
   }
   const error = revisionError(entry, expectedRevision);
   if (error) return error;
@@ -791,8 +866,20 @@ export const submitReport = withStoreLock(async function submitReport(binding, i
   const entry = findReport(store, id);
   if (!isOwnReport(entry?.payload, binding)) return reportError(404, 'report_not_found', '本地无此进展');
   if (isSubmitted(entry.payload)) return { status: 200, payload: reportDetail(entry) };
+  const entryDate = entryDateOrDefault(entry.payload.entry_date, entry.payload.created_at || entry.payload.updated_at);
+  const clientId = typeof entry.payload.client_id === 'string' && entry.payload.client_id.trim()
+    && !invalidClientId(entry.payload.client_id.trim())
+    ? entry.payload.client_id.trim() : `local-legacy-${randomUUID()}`;
+  if (entry.payload.entry_date !== entryDate || entry.payload.client_id !== clientId) {
+    entry.payload.entry_date = entryDate;
+    entry.payload.client_id = clientId;
+    // Persist the retry identity before the network call, including lost replies.
+    saveStore(store);
+  }
   const body = {
     period: entry.payload.period,
+    entry_date: entryDate,
+    client_id: clientId,
     project: projectId(entry.payload.project),
     content: entry.payload.content,
     summary_records: summaryRecords(entry),
@@ -818,9 +905,10 @@ export const submitReport = withStoreLock(async function submitReport(binding, i
   const payload = submitted.data;
   if (![200, 201].includes(submitted.status) || !isOwnReport(payload, binding) || !isSubmitted(payload)
       || !Number.isSafeInteger(payload.id) || payload.id <= 0 || !payload.period
+      || payload.entry_date !== body.entry_date || payload.client_id !== body.client_id
       || payload.content !== body.content || projectId(payload.project) !== body.project
       || !isDeepStrictEqual(payload.summary_records, body.summary_records)) {
-    return reportError(502, 'submission_unconfirmed', '服务器未确认完整周报。本机草稿已保留，可以重试');
+    return reportError(502, 'submission_unconfirmed', '服务器未确认完整进展记录。本机草稿已保留，可以重试');
   }
   const localId = entry.payload.id;
   const cached = store.reports[String(payload.id)];
@@ -852,7 +940,7 @@ export function exportMarkdown(store) {
     '',
   ];
   for (const item of listPayloads(store)) {
-    lines.push(`## ${item.period_label || item.period} · ${item.author?.full_name || item.author?.username || ''}（#${item.id}）`);
+    lines.push(`## ${item.period_label || item.period}${item.entry_date ? ` · ${item.entry_date}` : ''} · ${item.author?.full_name || item.author?.username || ''}（#${item.id}）`);
     lines.push('');
     lines.push(`状态：${item.status_display}`);
     if (item.project) lines.push(`项目：${item.project.name || `#${item.project.id}`}`);

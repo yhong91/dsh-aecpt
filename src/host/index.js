@@ -78,6 +78,7 @@ import { pluginVersionPayload, runPluginUpdate } from './plugin-update.js'
 import {
   fmtUtc8Date, fmtUtc8Time, loadCustomPrompts, buildFragmentPrompt, buildCompilePrompt,
 } from './prompts.js'
+import { isEntryDate, localDateKey, periodForEntryDate } from './report-entry.js'
 
 const BODY_LIMIT = 256 * 1024
 const AUTH_TTL = 10 * 60 * 1000
@@ -352,7 +353,10 @@ async function resolveAutoPeriod(binding) {
     if (res.ok && res.data) {
       const current = res.data.current || res.data.weeks?.[0]
       if (current?.period) {
-        const info = { period: current.period, label: current.label || current.period }
+        const info = {
+          period: current.period, label: current.label || current.period,
+          start_date: current.start_date, end_date: current.end_date,
+        }
         await rememberCurrentPeriod(binding, info)
         return info
       }
@@ -361,6 +365,30 @@ async function resolveAutoPeriod(binding) {
     // Offline or older server: fall back to cached period.
   }
   return fallbackCurrentPeriod(binding)
+}
+
+async function resolveEntryPeriod(binding, entryDate, requestedPeriod = '') {
+  const period = String(requestedPeriod || '').trim()
+  if (period) return period
+  if (!isEntryDate(entryDate)) return ''
+  try {
+    const res = await serverFetch(binding, '/academic-periods/', { signal: AbortSignal.timeout(5000) })
+    if (res.ok && res.data) {
+      const current = res.data.current || res.data.weeks?.[0]
+      const resolved = periodForEntryDate(res.data, entryDate, {
+        fallbackPeriod: current?.period || fallbackCurrentPeriod(binding)?.period || '',
+      })
+      if (resolved && current) {
+        await rememberCurrentPeriod(binding, {
+          period: current.period, label: current.label || current.period,
+          start_date: current.start_date, end_date: current.end_date,
+        })
+      }
+      return resolved
+    }
+  } catch { /* Offline: only today can safely reuse the cached week. */ }
+  const cached = fallbackCurrentPeriod(binding)
+  return entryDate === localDateKey() ? cached?.period || '' : ''
 }
 
 function sessionCwd(session) {
@@ -624,7 +652,16 @@ function makeProxy(ctx, config, dependency) {
         if (!sessionId) {
           return send(400, { error: { code: 'invalid_summary_request', detail: '缺少 sessionId' } })
         }
-        const autoPeriod = await resolveAutoPeriod(binding)
+        const selectedId = String(url.searchParams.get('reportId') || '').trim()
+        const selected = selectedId ? findReport(loadStore(binding), selectedId) : null
+        if (selectedId && !isOwnReport(selected?.payload, binding)) {
+          return send(404, { error: { code: 'report_not_found', detail: '无此个人进展' } })
+        }
+        if (selected && selected.payload.status !== 'draft') {
+          return send(409, { error: { code: 'report_submitted', detail: '该进展记录已提交，无法补记片段' } })
+        }
+        const autoPeriod = selected?.payload || await resolveAutoPeriod(binding)
+        const entryDate = selected?.payload.entry_date || localDateKey()
         const session = ctx.get('sessions')?.get?.(sessionId)
         const cwd = sessionCwd(session)
         const checkpoint = loadSummaryCheckpoint(binding, sessionId)
@@ -660,6 +697,9 @@ function makeProxy(ctx, config, dependency) {
           spanDays,
           targetPeriod: autoPeriod?.period || '',
           targetPeriodLabel: autoPeriod?.label || autoPeriod?.period || '',
+          entryDate,
+          targetEntryDate: entryDate,
+          targetReportId: selected?.payload.id || '',
           workspaceName: cwd ? basename(cwd) : '',
           fragments,
           sessionFragments,
@@ -671,15 +711,26 @@ function makeProxy(ctx, config, dependency) {
         const body = await readJsonBody(req)
         const sessionId = String(body.sessionId || '').trim()
         let period = String(body.period || '').trim()
+        let entryDate = isEntryDate(body.entryDate) ? body.entryDate : localDateKey()
+        const reportId = String(body.reportId || '').trim()
         if (!sessionId) {
           return send(400, { error: { code: 'invalid_summary_request', detail: 'sessionId 不能为空' } })
         }
-        if (!period) {
-          const auto = await resolveAutoPeriod(binding)
-          period = auto?.period || ''
+        if (reportId) {
+          const selected = findReport(loadStore(binding), reportId)
+          if (!isOwnReport(selected?.payload, binding)) {
+            return send(404, { error: { code: 'report_not_found', detail: '无此个人进展' } })
+          }
+          if (selected.payload.status !== 'draft') {
+            return send(409, { error: { code: 'report_submitted', detail: '该进展记录已提交，无法补记片段' } })
+          }
+          period = selected.payload.period
+          entryDate = selected.payload.entry_date || entryDate
+        } else {
+          period = await resolveEntryPeriod(binding, entryDate, period)
         }
         if (!period) {
-          return send(400, { error: { code: 'invalid_summary_request', detail: '无法自动确定当前教学周，请联网刷新后重试' } })
+          return send(400, { error: { code: 'invalid_summary_request', detail: '无法确定进展日期所属的教学周，请显式传入 period 或 reportId' } })
         }
         const sessions = ctx.get('sessions')
         const session = sessions?.get?.(sessionId)
@@ -711,6 +762,7 @@ function makeProxy(ctx, config, dependency) {
         const bounded = formatBoundedTranscript(transcript, 60000)
         const prompt = buildFragmentPrompt({
           period,
+          entryDate,
           range,
           sessionId,
           firstTime,
@@ -751,7 +803,7 @@ function makeProxy(ctx, config, dependency) {
           model: generated.model,
           summary,
         }
-        const result = await saveReportSummary(binding, { period, record, checkpoint, toTurn, cwd })
+        const result = await saveReportSummary(binding, { period, record, checkpoint, toTurn, cwd, entryDate, reportId })
         if (result.status >= 400) return send(result.status, result.payload)
         return send(200, {
           ...result.payload,
@@ -768,8 +820,25 @@ function makeProxy(ctx, config, dependency) {
       if (sub === '/reports/summaries/' && method === 'POST') {
         const body = await readJsonBody(req)
         const period = String(body.period || '').trim()
-        if (!period) return send(400, { error: { code: 'invalid_period', detail: '请选择教学周' } })
-        const result = await addManualSummary(binding, { period, summary: body.summary })
+        const entryDate = isEntryDate(body.entryDate) ? body.entryDate : localDateKey()
+        const reportId = String(body.reportId || '').trim()
+        let targetPeriod = period
+        if (reportId) {
+          const selected = findReport(loadStore(binding), reportId)
+          if (!isOwnReport(selected?.payload, binding)) {
+            return send(404, { error: { code: 'report_not_found', detail: '无此个人进展' } })
+          }
+          if (selected.payload.status !== 'draft') {
+            return send(409, { error: { code: 'report_submitted', detail: '该进展记录已提交，无法补记片段' } })
+          }
+          targetPeriod = selected.payload.period
+        } else {
+          targetPeriod = await resolveEntryPeriod(binding, entryDate, period)
+        }
+        if (!targetPeriod) return send(400, { error: { code: 'invalid_period', detail: '请选择进展日期所属的教学周' } })
+        const result = await addManualSummary(binding, {
+          period: targetPeriod, summary: body.summary, entryDate, reportId,
+        })
         return send(result.status, result.payload)
       }
 
@@ -793,12 +862,13 @@ function makeProxy(ctx, config, dependency) {
         }
         const records = currentDetail.summary_records ?? []
         if (!records.length) {
-          return send(400, { error: { code: 'no_summary_records', detail: '本周还没有可提炼的过程记录' } })
+          return send(400, { error: { code: 'no_summary_records', detail: '本进展记录还没有可提炼的过程片段' } })
         }
         const existingContent = (currentDetail.content || '').trim()
         const session = body.sessionId ? ctx.get('sessions')?.get?.(String(body.sessionId).trim()) : null
         const prompt = buildCompilePrompt({
           period: currentDetail.period,
+          entryDate: currentDetail.entry_date,
           existingContent,
           records,
           compiledIds: currentDetail.compiled_record_ids,
@@ -1044,6 +1114,8 @@ const REPORT_SUMMARY_FIELDS = {
   id: { type: 'string' },
   period: { type: 'string' },
   period_label: { type: 'string' },
+  entry_date: { type: 'string', description: 'YYYY-MM-DD; empty for legacy undated records.' },
+  client_id: { type: 'string', description: 'Stable local submission identity; empty when unavailable.' },
   status: { type: 'string' },
   status_display: { type: 'string' },
   author: { type: 'string' },
@@ -1057,6 +1129,8 @@ function summarize(report) {
     id: String(report.id),
     period: report.period,
     period_label: report.period_label || report.period,
+    entry_date: report.entry_date || '',
+    client_id: report.client_id || '',
     status: report.status,
     status_display: report.status_display,
     author: report.author?.full_name || report.author?.username || '',
@@ -1070,6 +1144,8 @@ function detailOf(report) {
   return {
     ...summarize(report),
     content: report.content || '',
+    summary_records: Array.isArray(report.summary_records) ? report.summary_records : [],
+    summary_count: report.summary_records?.length ?? report.summary_count ?? 0,
     submitted_at: report.submitted_at || '',
     feedback: (report.feedback || []).map(f => ({
       id: f.id,
@@ -1092,12 +1168,12 @@ function renderReportValue(value) {
   if (value.reports) {
     lines.push(`${value.reports.length} 份学习/研究进展：`)
     for (const r of value.reports) {
-      lines.push(`- #${r.id} ${r.period_label || r.period} ${r.author} [${r.status_display}]${r.project ? ` @${r.project}` : ''} 反馈${r.feedback_count}条`)
+      lines.push(`- #${r.id} ${r.period_label || r.period}${r.entry_date ? ` · ${r.entry_date}` : ''} ${r.author} [${r.status_display}]${r.project ? ` @${r.project}` : ''} 反馈${r.feedback_count}条`)
     }
   }
   if (value.report) {
     const r = value.report
-    lines.push(`进展 #${r.id} ${r.period_label || r.period} ${r.author} [${r.status_display}] rev${r.revision}`)
+    lines.push(`进展 #${r.id} ${r.period_label || r.period}${r.entry_date ? ` · ${r.entry_date}` : ''} ${r.author} [${r.status_display}] rev${r.revision}`)
     if (r.content !== undefined) lines.push(r.content || '（正文为空）')
     for (const f of r.feedback || []) lines.push(`反馈（${f.author}）：${f.content}`)
   }
@@ -1734,15 +1810,15 @@ export async function apply(ctx, config) {
   defineOperation({
     name: 'aecpt_report',
     description:
-      'AeCpt weekly progress. Drafts stay on this device until explicitly submitted. Actions: '
+      'AeCpt dated research progress. A teaching week may contain multiple entries. Drafts stay on this device until explicitly submitted. Actions: '
       + 'periods (current FNU teaching week and term list), '
       + 'list (your progress entries; optional project id filter), '
       + 'detail (content, revision and supervisor feedback), '
-      + 'summaries (progress fragments collected in a week\'s report by id), '
-      + 'add_summary (append a concise progress fragment to a teaching week; period defaults to current week), '
-      + 'create (draft for an FNU teaching week code like 26FA13W), '
+      + 'summaries (progress fragments collected in one dated report by id), '
+      + 'add_summary (append a concise progress fragment to report_id, or the latest same-day draft; entry_date defaults to today), '
+      + 'create (dated draft; entry_date defaults to today and period is inferred when omitted), '
       + 'edit (local draft only; optional revision checks for concurrent edits), '
-      + 'submit (sends the current draft body and collected fragments; repeat calls with the same content are safe).',
+      + 'submit (sends the current dated draft and stable client_id; identical retries are safe).',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -1754,7 +1830,10 @@ export async function apply(ctx, config) {
           description: 'Which operation to run.',
         },
         id: { type: 'string', description: 'Report id as returned by list/detail: a local draft id (local-…) or a numeric submitted report id; required for detail/edit/submit/summaries.' },
-        period: { type: 'string', description: 'FNU teaching week code like 26FA13W; required for create, optional for add_summary (defaults to current week).' },
+        period: { type: 'string', description: 'FNU teaching week code like 26FA13W; optional for create/add_summary when entry_date can be resolved.' },
+        entry_date: { type: 'string', description: 'Concrete entry date (YYYY-MM-DD) for create/add_summary; defaults to today. Ignored when report_id selects an existing draft.' },
+        client_id: { type: 'string', description: 'Optional stable submission identity for create (max 64 characters); generated and retained by default.' },
+        report_id: { type: 'string', description: 'Explicit local draft id for add_summary; takes precedence over period/entry_date.' },
         project: { type: 'integer', description: 'Project id: optional on create, filter on list.' },
         content: { type: 'string', description: 'Report body for create/edit, or fragment Markdown for add_summary.' },
         revision: { type: 'integer', description: 'Optional expected local revision for edit; a mismatch answers 409 with the latest snapshot.' },
@@ -1821,7 +1900,7 @@ export async function apply(ctx, config) {
       render: (_args, value) => renderReportValue(value),
     },
     async execute(args, exec) {
-      const { action, id, period, project, content, revision } = args
+      const { action, id, period, project, content, revision, entry_date, client_id, report_id } = args
       const need = (cond, msg) => { if (!cond) throw new Error(msg) }
       const signal = exec.signal
       if (action === 'periods') {
@@ -1831,7 +1910,10 @@ export async function apply(ctx, config) {
           periods: {
             current: data?.current ? { period: data.current.period, label: data.current.label || data.current.period } : null,
             weeks: Array.isArray(data?.weeks)
-              ? data.weeks.map(w => ({ period: w.period, label: w.label || w.period }))
+              ? data.weeks.map(w => ({
+                period: w.period, label: w.label || w.period,
+                start_date: w.start_date, end_date: w.end_date,
+              }))
               : [],
           },
         }
@@ -1845,13 +1927,23 @@ export async function apply(ctx, config) {
       }
       if (action === 'add_summary') {
         need(typeof content === 'string' && content.trim().length > 0, 'add_summary 需要非空 content')
+        const entryDate = entry_date || localDateKey()
+        need(isEntryDate(entryDate), 'entry_date 应为 YYYY-MM-DD')
         let targetPeriod = typeof period === 'string' ? period.trim() : ''
-        if (!targetPeriod) {
-          const auto = await resolveAutoPeriod(binding)
-          targetPeriod = auto?.period || ''
+        let selectedEntry = null
+        if (report_id !== undefined) {
+          selectedEntry = findReport(loadStore(binding), report_id)
+          need(isOwnReport(selectedEntry?.payload, binding), '本地无此进展')
+          need(selectedEntry.payload.status === 'draft', '该进展记录已提交，无法补记片段')
+          targetPeriod = selectedEntry.payload.period
+        } else {
+          targetPeriod = await resolveEntryPeriod(binding, entryDate, targetPeriod)
         }
-        need(targetPeriod, '无法自动确定当前教学周，请显式传入 period（如 26FA13W）')
-        const result = await addManualSummary(binding, { period: targetPeriod, summary: content })
+        need(targetPeriod, '无法确定进展日期所属的教学周，请显式传入 period 或 report_id')
+        const result = await addManualSummary(binding, {
+          period: targetPeriod, summary: content, entryDate: selectedEntry?.payload.entry_date || entryDate,
+          reportId: report_id,
+        })
         if (result.status >= 400) throw apiError(result, result.payload, '')
         return {
           action,
@@ -1864,7 +1956,13 @@ export async function apply(ctx, config) {
         }
       }
       if (action === 'create') {
-        const result = await createDraft(binding, { period, project, content })
+        const entryDate = entry_date || localDateKey()
+        need(isEntryDate(entryDate), 'entry_date 应为 YYYY-MM-DD')
+        const targetPeriod = await resolveEntryPeriod(binding, entryDate, period)
+        need(targetPeriod, '无法确定进展日期所属的教学周，请显式传入 period（如 26FA13W）')
+        const result = await createDraft(binding, {
+          period: targetPeriod, project, content, entry_date: entryDate, client_id,
+        })
         if (result.status >= 400) throw apiError(result, result.payload, '')
         return { action, report: detailOf(result.payload) }
       }
@@ -1915,7 +2013,7 @@ export async function apply(ctx, config) {
     ['aecpt_authorize_complete', '用一次性代码完成授权'],
     ['aecpt_logout', '断开本机绑定并吊销令牌'],
     ['aecpt_me', '当前身份、教学周与可见项目'],
-    ['aecpt_report', '周报、教学周与进展片段'],
+    ['aecpt_report', '带日期的科研进展、教学周分组与过程片段'],
     ['aecpt_plan', '个人计划与项目'],
     ['aecpt_library', '组内论文库（检索/下载/导出/投稿/引用）'],
     ['aecpt_feeds', '本机文献订阅'],
@@ -1933,7 +2031,7 @@ export async function apply(ctx, config) {
     const intro = [
       '# AeCpt 科研工作台',
       '',
-      '学生端的科研工作台：每周进展（周报）、个人计划、组内共享论文库、文献订阅，以及账号连接。',
+      '学生端的科研工作台：按日期记录科研进展（同一教学周可有多份，列表按教学周分组）、个人计划、组内共享论文库、文献订阅，以及账号连接。',
       '',
       '## 调用方式',
       '',
@@ -1970,8 +2068,8 @@ export async function apply(ctx, config) {
       '## 常见流程',
       '',
       '1. 连接：`aecpt_authorize` → 用户在浏览器授权 → `aecpt_authorize_complete`（若需要）。',
-      '2. 写周报：`aecpt_report` 的 `periods` → `list`/`detail` → `create` 或 `edit`（可选 revision）→ `submit`。id 用 list/detail 返回的字符串（本地草稿 local-… 或服务器数字 id）。',
-      '3. 记入片段：`aecpt_report` 的 `add_summary`（period 默认本周）。',
+      '2. 写进展：`aecpt_report` 的 `periods` → `list`/`detail` → `create`（entry_date 默认今天，period 可按日期归属）或 `edit`（可选 revision）→ `submit`。同一教学周可有多份带日期的进展；id 用 list/detail 返回的字符串（本地草稿 local-… 或服务器数字 id）。',
+      '3. 记入片段：`aecpt_report` 的 `add_summary` 优先传 `report_id` 明确目标草稿；未指定时归入 `entry_date`（默认今天）在对应教学周内的最新草稿。不要把同一教学周的所有记录混成一份。',
       '4. 论文库：`aecpt_library` 的 `search` → `get` → `download`/`export`；投稿用 `submit`（DOI 需 pdfPath，arXiv 可自动下载）；要在回答中引用文献用 `cite`（ids 或 q/tag，返回引用文本 + BibTeX，不写文件；面板「引用到对话」按钮则把引用直接发进当前会话）。',
       '引用时每篇只选一种格式。周报使用 cite 返回的 Markdown 文献链接，对话使用对话专用围栏，保留完整版本信息。只用已核实的编号，不编造引用。',
       '导师反馈中的“### 荐读 · 问题”可在科研进展里点“写阅读小结”回应。保留既有小结标题、反馈编号、论文版本和引文。只将学生明确挑选的文字加入周报正文，不能自动读取或附上 Agentero 私人笔记、批注和全文。小结不要写入随周报一并提交的过程记录。保存草稿后仍需学生决定是否提交。',
@@ -1983,7 +2081,7 @@ export async function apply(ctx, config) {
   const dispatcher = {
     name: 'aecpt',
     description:
-      'AeCpt student research workbench. One entry point for weekly progress reports, plans, '
+      'AeCpt student research workbench. One entry point for dated progress reports, plans, '
       + 'the group paper library, literature feeds, and account connection. Use action "find" '
       + 'to list operations and their arguments, or action "call" with a name and '
       + 'arguments to run one. Load the "aecpt" skill for the workflow and the full parameter reference.',

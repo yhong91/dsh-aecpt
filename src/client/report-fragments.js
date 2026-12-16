@@ -116,8 +116,8 @@ export function WeeklyFragmentsView({
     h('div', { className: 'aecpt-wb-frag-bar' },
       h('div', { style: { minWidth: 0 } },
         h('p', { className: 'aecpt-wb-muted' }, ownDraft
-          ? '本教学周内从各次对话提取的进展片段会自动汇总于此，点击「AI 提炼完整周报」即可一键去重整合。'
-          : '以下为本教学周提交时留档的过程记录，供追溯参考。')),
+          ? '本进展记录从各次对话提取的过程片段会汇总于此，点击「AI 提炼完整周报」即可一键去重整合。'
+          : '以下为本进展记录提交时留档的过程记录，供追溯参考。')),
       ownDraft && h('div', { className: 'aecpt-wb-toolbar' },
         h('button', {
           type: 'button', className: 'aecpt-wb-btn-ghost', disabled,
@@ -134,7 +134,7 @@ export function WeeklyFragmentsView({
       onSubmit: submitNote,
       onKeyDown: e => { if (e.key === 'Escape' && !disabled) { e.preventDefault(); setAdding(false); } },
     },
-      h('label', { className: 'aecpt-wb-muted', htmlFor: 'aecpt-manual-frag' }, '手动补记一条本周进展片段（支持 Markdown，如线下实验或文献笔记）'),
+      h('label', { className: 'aecpt-wb-muted', htmlFor: 'aecpt-manual-frag' }, '手动补记一条本进展的过程片段（支持 Markdown，如线下实验或文献笔记）'),
       h('textarea', {
         id: 'aecpt-manual-frag',
         ref: noteRef,
@@ -147,14 +147,14 @@ export function WeeklyFragmentsView({
         disabled,
       }),
       h('div', { className: 'aecpt-wb-toolbar' },
-        h('button', { type: 'submit', className: 'aecpt-wb-btn', disabled: disabled || !noteText.trim() }, '记入本周汇总'),
+        h('button', { type: 'submit', className: 'aecpt-wb-btn', disabled: disabled || !noteText.trim() }, '记入本进展'),
         h('button', { type: 'button', className: 'aecpt-wb-btn-ghost', disabled, onClick: () => setAdding(false) }, '取消'))),
 
     records.length === 0
       ? h('div', { className: 'aecpt-wb-empty' },
-        h('p', null, '本周还没有汇总的过程片段。'),
+        h('p', null, '本进展还没有汇总的过程片段。'),
         h('p', null, '在任意 DSH 对话窗口右上角点「进展总结」，即可把该对话的有效进展自动归集到这里，或点击「+ 手动补记」。'))
-      : h('ol', { className: 'aecpt-wb-frag-list', 'aria-label': '本周汇总片段' },
+      : h('ol', { className: 'aecpt-wb-frag-list', 'aria-label': '本进展汇总片段' },
         records.map(record => h(FragmentItem, {
           key: record.id,
           record,

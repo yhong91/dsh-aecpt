@@ -1,5 +1,17 @@
 # dsh-aecpt
 
+**2026-12-17, v0.3.1, released on GitHub and npm.** Progress is created by
+concrete date and multiple records fold by teaching week. The teaching week is
+only a grouping; the same day or week can hold independent records.
+Store v3 preserves v2 ids/aliases and adds `local-legacy-*` retry identities;
+submissions send `entry_date` + `client_id`, and the server derives the
+teaching week from the date. Summary collection targets an explicit draft or
+the latest same-day draft. The server keeps accepting older weekly clients and
+converts their submissions to dated records. Tests 95/95; DSH 0.3.0-rc.3
+compatibility passed. In-host desktop acceptance of the dated panel has not
+been done. Server release `20261216-233034-multi-date`; see
+`../research.md` section 38.
+
 For DSH compatibility, consult `~/Documents/projects/global_configs/agents/dot-agents/DSH-PLUGIN-COMPAT.md` when available. Preserve the student baseline `0.2.2-rc.5`, test current and candidate hosts, and check the lockfile, session isolation, and first installation of the shared library. Change shared sources in `../dsh-aecpt-library` and test generated clients together.
 
 Student client of AeCpt, delivered as an independently installable

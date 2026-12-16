@@ -45,40 +45,44 @@ function reportSnippet(markdown) {
 function WeekSection({ reports, academicPeriods, status, onOpenReport, onStartWeek }) {
   const current = academicPeriods?.current;
   const week = current?.period;
-  const report = week ? reports.find(item => item.period === week) : null;
+  const weekReports = week ? reports.filter(item => item.period === week) : [];
+  const report = [...weekReports].sort((a, b) =>
+    String(b.entry_date || '').localeCompare(String(a.entry_date || ''))
+    || String(b.updated_at || '').localeCompare(String(a.updated_at || '')))[0] || null;
   const [label, tone] = report ? (STATUS[report.status] || [report.status_display, '']) : ['未开始', 'danger'];
   const extras = [];
   if (!status.online) extras.push('离线模式');
+  if (weekReports.length > 1) extras.push(`本周 ${weekReports.length} 份进展记录`);
   if (report?.summary_count > 0) {
     extras.push(`已汇总 ${report.summary_count} 条过程片段` + (report.status === 'draft' && report.has_content === false ? ' · 待提炼周报' : ''));
   }
   if (report?.local_only) extras.push('草稿保存在本机');
   const snippet = reportSnippet(report?.content)
-    || (report?.summary_count > 0 ? `本周已汇集 ${report.summary_count} 条过程记录，打开即可一键 AI 提炼为完整周报。` : '');
+    || (report?.summary_count > 0 ? `本记录已汇集 ${report.summary_count} 条过程片段，打开即可一键 AI 提炼为进展正文。` : '');
 
   if (!week) {
     return h('div', { className: 'aecpt-wb-progress-section' },
       h('h3', null, '本周'),
       h('p', { className: 'aecpt-wb-muted' }, academicPeriods
-        ? '当前不在教学周内，可以在「科研进展」中按周期查看或新建。'
+        ? '当前不在教学周内，可以在「科研进展」中查看或按日期新建。'
         : '暂未读取到教学周历，可以在「科研进展」中查看或新建。'));
   }
   return h('div', { className: 'aecpt-wb-progress-section' },
     h('h3', null, '本周'),
     h('div', { className: 'aecpt-wb-week' },
       h('strong', null, week),
-      h('span', { className: 'aecpt-wb-chip', 'data-tone': tone }, label)),
+      h('span', { className: 'aecpt-wb-chip', 'data-tone': tone }, weekReports.length > 1 ? `${weekReports.length} 份记录` : label)),
     current.start_date && h('p', { className: 'aecpt-wb-muted' }, `${current.start_date} 至 ${current.end_date}`),
     extras.length > 0 && h('p', { className: 'aecpt-wb-muted', style: { marginTop: 4 } }, extras.join(' · ')),
     snippet
       ? h('p', { className: 'aecpt-wb-snippet' }, snippet)
-      : !report && h('p', { className: 'aecpt-wb-muted', style: { marginTop: 6 } }, '可在会话右上角点「进展总结」自动收集过程片段，最后一键提炼成完整周报。'),
+      : !report && h('p', { className: 'aecpt-wb-muted', style: { marginTop: 6 } }, '可在会话右上角点「进展总结」自动收集过程片段，再按记录提炼为进展正文。'),
     h('div', { style: { marginTop: 12 } },
       report
         ? h('button', { type: 'button', className: report.status === 'draft' ? 'aecpt-wb-btn' : 'aecpt-wb-btn-ghost', onClick: () => onOpenReport(report.id) },
           report.status === 'draft'
-            ? (report.has_content === false && report.summary_count > 0 ? '去提炼本周周报' : '查看本周草稿')
-            : '查看本周进展')
+            ? (report.has_content === false && report.summary_count > 0 ? '去提炼所选进展' : '查看所选草稿')
+            : '查看所选进展')
         : h('button', { type: 'button', className: 'aecpt-wb-btn-ghost', onClick: onStartWeek }, '手动新建草稿')));
 }
 
@@ -95,7 +99,7 @@ function FeedbackSection({ reports, currentWeek, onOpenReport }) {
         h('button', { type: 'button', className: 'aecpt-wb-row-title', onClick: () => onOpenReport(report.id) },
           `${report.period_label || report.period}${report.period === currentWeek ? '（本周）' : ''}`),
         h('span', { className: 'aecpt-wb-row-meta' }, `${report.feedback_count} 条反馈`))))
-      : h('p', { className: 'aecpt-wb-muted' }, '还没有收到导师反馈。提交进展后，导师的意见会附在对应周的进展下。'));
+        : h('p', { className: 'aecpt-wb-muted' }, '还没有收到导师反馈。提交进展后，导师的意见会附在对应记录的进展下。'));
 }
 
 /** Research progress: this week's entry and recent supervisor feedback, which belongs to those entries. */

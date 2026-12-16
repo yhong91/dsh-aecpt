@@ -319,6 +319,8 @@ test('Host proxy forwards /meta/ and new/upgraded student tools (aecpt_me, aecpt
           submitted_at: '2026-11-28T12:00:00Z',
           revision: report.revision + 1,
           period: body.period,
+          entry_date: body.entry_date,
+          client_id: body.client_id,
           project: body.project ? { id: body.project, name: '美学评分' } : null,
           content: body.content,
           summary_records: body.summary_records,
@@ -468,9 +470,27 @@ test('Host proxy forwards /meta/ and new/upgraded student tools (aecpt_me, aecpt
   assert.equal(added.report.status, 'draft')
   const localId = added.report.id
 
+  // Multiple concrete dates in the same teaching week create independent records.
+  const secondDraft = await reportTool.execute({
+    action: 'create', period: '26FA13W', entry_date: '2026-11-26',
+    client_id: 'open-second-entry', content: '第二天独立进展',
+  }, {})
+  assert.equal(secondDraft.report.period, '26FA13W')
+  assert.equal(secondDraft.report.entry_date, '2026-11-26')
+  assert.equal(secondDraft.report.client_id, 'open-second-entry')
+  assert.notEqual(secondDraft.report.id, localId)
+  const selectedSummary = await reportTool.execute({
+    action: 'add_summary', report_id: localId, content: '只加入明确选中的第一天',
+  }, {})
+  assert.equal(selectedSummary.report.id, localId)
+  assert.equal(selectedSummary.report.summary_records.length, 2)
+  const selectedDetail = await reportTool.execute({ action: 'detail', id: secondDraft.report.id }, {})
+  assert.equal(selectedDetail.report.summary_records.length, 0)
+
   const summaries = await reportTool.execute({ action: 'summaries', id: localId }, {})
-  assert.equal(summaries.summaries.length, 1)
+  assert.equal(summaries.summaries.length, 2)
   assert.match(summaries.summaries[0].summary, /消融实验完成/)
+  assert.match(summaries.summaries[1].summary, /只加入明确选中的第一天/)
 
   // ids are strings: an integer id is rejected by the dispatcher validation.
   await assert.rejects(
@@ -481,7 +501,7 @@ test('Host proxy forwards /meta/ and new/upgraded student tools (aecpt_me, aecpt
   // edit stays local and bumps the local revision; revision is optional.
   const edited = await reportTool.execute({ action: 'edit', id: localId, content: '# 本周周报\n- 消融实验完成' }, {})
   assert.equal(edited.report.content, '# 本周周报\n- 消融实验完成')
-  assert.equal(edited.report.revision, 2)
+  assert.equal(edited.report.revision, 3)
   const staleEdit = reportTool.execute({ action: 'edit', id: localId, content: 'x', revision: 0 }, {})
   await assert.rejects(staleEdit, /revision_conflict/)
 
@@ -496,6 +516,7 @@ test('Host proxy forwards /meta/ and new/upgraded student tools (aecpt_me, aecpt
   assert.equal(detail.report.id, '88')
   assert.equal(detail.report.status, 'submitted')
   const listed = await reportTool.execute({ action: 'list' }, {})
-  assert.equal(listed.reports.length, 1)
+  assert.equal(listed.reports.length, 2)
   assert.equal(listed.reports[0].id, '88')
+  assert.equal(listed.reports[1].id, secondDraft.report.id)
 })

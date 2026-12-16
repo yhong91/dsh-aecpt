@@ -65,7 +65,7 @@ function FragmentPickRow({ item, workspaceName, checked, expanded, onToggleCheck
 }
 
 /** Focused session-header popover: summarizes the current conversation and
- * automatically files it under the current teaching week. Prior fragments
+ * files it into a concrete dated progress record. Prior fragments
  * from this session or workspace appear in one unified checklist so the user
  * can optionally tick which ones to bridge together. */
 export function SessionPopover({ sessionId, active, api, GuideModal, onPaperOpen }) {
@@ -160,12 +160,15 @@ export function SessionPopover({ sessionId, active, api, GuideModal, onPaperOpen
         body: JSON.stringify({
           sessionId,
           ...(context?.targetPeriod ? { period: context.targetPeriod } : {}),
+          entryDate: context?.entryDate || undefined,
+          ...(context?.targetReportId ? { reportId: context.targetReportId } : {}),
           referenceIds: [...selectedIds],
         }),
       });
       setLastResult({
         reportId: res.report?.id,
         recordId: res.record?.id,
+        entryDate: res.report?.entry_date || context?.entryDate || '',
         periodLabel: res.report?.period_label || context?.targetPeriodLabel || '',
         totalCount: res.report?.summary_records?.length ?? 1,
         summary: res.summary,
@@ -213,7 +216,7 @@ export function SessionPopover({ sessionId, active, api, GuideModal, onPaperOpen
         h('header', { className: 'aecpt-sp-head' },
           h('h2', null, '总结本次会话')),
         h('div', { className: 'aecpt-sp-body' },
-          h('p', { className: 'aecpt-wb-muted' }, '尚未连接 AeCpt 工作台。连接后即可自动将本次对话进展归入本周汇总。'),
+          h('p', { className: 'aecpt-wb-muted' }, '尚未连接 AeCpt 工作台。连接后即可将本次对话进展记入当天的进展记录。'),
           h('button', { type: 'button', className: 'aecpt-wb-btn', style: { marginTop: 10 }, onClick: () => setGuideOpen(true) }, '连接工作台'),
           error && h('p', { className: 'aecpt-wb-error', role: 'alert', style: { marginTop: 8 } }, error))),
       guideOpen && h(GuideModal, {
@@ -295,7 +298,7 @@ export function SessionPopover({ sessionId, active, api, GuideModal, onPaperOpen
       lastResult && h('section', { className: 'aecpt-sp-section aecpt-sp-result', role: 'status' },
         h('div', { className: 'aecpt-sp-sec-head' },
           h('span', { className: 'aecpt-sp-sec-title' },
-            `已自动归入 ${lastResult.periodLabel}（本周第 ${lastResult.totalCount} 条）`),
+            `已记入 ${lastResult.entryDate || lastResult.periodLabel} 的进展记录（共 ${lastResult.totalCount} 条过程片段）`),
           h('button', {
             type: 'button', className: 'aecpt-sp-peek', disabled: undoBusy || busy,
             onClick: discardLast,
@@ -303,7 +306,7 @@ export function SessionPopover({ sessionId, active, api, GuideModal, onPaperOpen
         h('div', { className: 'aecpt-sp-result-body' },
           h(ReportMarkdown, { value: lastResult.summary })),
         h('p', { className: 'aecpt-wb-muted', style: { marginTop: 6 } },
-          `稍后可在左侧「AeCpt 科研工作台」一键提炼为完整周报。`)),
+          `稍后可在左侧「AeCpt 科研工作台」提炼该记录的进展正文。`)),
 
       h('footer', { className: 'aecpt-sp-foot' },
         h('button', {

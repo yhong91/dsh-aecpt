@@ -61,7 +61,8 @@ test('weekly fragments collect locally without cluttering content, compile/fuse/
         submitted.push(data);
         if (current) {
           // Idempotent retry: the same snapshot answers 200; a different one 409.
-          const same = current.period === data.period && current.content === data.content
+          const same = current.client_id === data.client_id && current.entry_date === data.entry_date
+            && current.period === data.period && current.content === data.content
             && JSON.stringify(current.summary_records) === JSON.stringify(data.summary_records);
           if (!same) return send({ error: { code: 'report_submission_conflict', snapshot: current } }, 409);
           if (loseSubmitResponse) return req.socket.destroy();
@@ -69,7 +70,8 @@ test('weekly fragments collect locally without cluttering content, compile/fuse/
         }
         current = {
           id: 501, author: { id: 9, username: 'demo_summary', full_name: '总结测试' },
-          period: data.period, period_label: data.period, project: null, status: 'submitted',
+          period: data.period, period_label: data.period, entry_date: data.entry_date,
+          client_id: data.client_id, project: null, status: 'submitted',
           status_display: '已提交', revision: 1, submitted_at: '2026-11-24T12:00:00Z',
           created_at: '2026-11-24T00:00:00Z', updated_at: '2026-11-24T12:00:00Z',
           feedback_count: 0, content: data.content, feedback: [],

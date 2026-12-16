@@ -8,7 +8,8 @@ import { PlanPanel } from './plan-panel.js';
 import { OverviewPanel } from './overview-panel.js';
 import { FeedsPanel } from './feeds-panel.js';
 import { LibraryPanel } from './library-panel.js';
-import { updateTarget, updateEntryState, submitConflictNotice, submitHintFor } from './panel-logic.js';
+import { updateTarget, updateEntryState, submitConflictNotice, submitHintFor, reportNavigationGroups, entryDateLabel } from './panel-logic.js';
+import { localDateKey, periodForEntryDate } from '../host/report-entry.js';
 import { api } from './api.js';
 import { LibraryNotice } from './library-notice.js';
 const libraryMessages = {
@@ -52,13 +53,18 @@ const localWorkText = w => {
   return parts.join('、');
 };
 const periodLabel = report => report?.period_label || report?.period || '';
+const reportTitle = report => [periodLabel(report), report?.entry_date || '日期未记录'].filter(Boolean).join(' · ');
 const fmtTime = iso => iso ? new Date(iso).toLocaleString('zh-CN', { hour12: false }) : '从未';
 
 function refreshedReport(previous, reports) {
   const current = reports.find(report => report.id === previous.id);
   if (current || !String(previous.id).startsWith('local-')) return current;
-  return reports.find(report => !report.local_only && report.period === previous.period &&
-    report.author?.username === previous.author?.username);
+  return reports.find(report => !report.local_only && report.period === previous.period
+    && report.entry_date === previous.entry_date && report.client_id === previous.client_id
+    && report.author?.username === previous.author?.username)
+    || (previous.client_id ? undefined : reports.find(report => !report.local_only
+      && report.period === previous.period && report.entry_date === previous.entry_date
+      && report.author?.username === previous.author?.username));
 }
 
 /** Capture-phase Escape handling + focus entry, Tab trap, and focus restore for dialogs. */
@@ -611,6 +617,7 @@ function Panel(props) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [reports, setReports] = useState([]);
   const [reportsLoaded, setReportsLoaded] = useState(false);
+  const [collapsedPeriods, setCollapsedPeriods] = useState(() => new Set());
   const [detail, setDetail] = useState(null);
   const [editing, setEditing] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -618,6 +625,7 @@ function Panel(props) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [period, setPeriod] = useState('');
+  const [entryDate, setEntryDate] = useState(localDateKey());
   const [academicPeriods, setAcademicPeriods] = useState(null);
   const [summaryBusy, setSummaryBusy] = useState(false);
   const [compileBusy, setCompileBusy] = useState(false);
@@ -658,6 +666,7 @@ function Panel(props) {
     if (bindingRef.current !== current.bindingId) readingDrafts.current.clear();
     if (changed && account.current !== null) {
       setReports([]);
+      setCollapsedPeriods(new Set());
       setReportsLoaded(false);
       setAcademicPeriods(null);
       setDetail(null);
@@ -665,6 +674,7 @@ function Panel(props) {
       setCreating(false);
       setEditGuardNote('');
       setPeriod('');
+      setEntryDate(localDateKey());
       setContent('');
       setEditContent('');
       setExportPath('');
@@ -799,16 +809,29 @@ function Panel(props) {
     if (preferred) void openDetail(preferred.id);
   }, [section, reportsLoaded, creating, reports, detail, academicPeriods, openDetail]);
 
+  const selectedTarget = detail?.status === 'draft' && reportView.current?.id === detail.id
+    ? { reportId: detail.id, period: detail.period, entryDate: detail.entry_date }
+    : null;
+  const createPeriod = periodForEntryDate(academicPeriods, entryDate, {
+    fallbackPeriod: entryDate === localDateKey() ? period : '',
+  });
+
   const summarize = useCallback(async () => {
-    if (!sessionId || !period || summaryBusy || compileBusy || reportView.current?.changedBody) return;
+    const targetPeriod = selectedTarget?.period || createPeriod;
+    if (!sessionId || !targetPeriod || summaryBusy || compileBusy || reportView.current?.changedBody) return;
     setSummaryBusy(true); setError(''); setSummaryNote('');
     try {
       const result = await papi('/summarize', {
         method: 'POST',
-        body: JSON.stringify({ sessionId, period }),
+        body: JSON.stringify({
+          sessionId,
+          period: targetPeriod,
+          entryDate: selectedTarget?.entryDate || entryDate,
+          ...(selectedTarget ? { reportId: selectedTarget.reportId } : {}),
+        }),
       });
       const count = result.report?.summary_records?.length ?? 1;
-      setSummaryNote(`已将本次对话片段记入 ${result.report?.period_label || period} 本周汇总（共 ${count} 条），可随时一键提炼为完整周报`);
+      setSummaryNote(`已将本次对话片段记入 ${result.report?.entry_date || result.report?.period_label || targetPeriod} 的进展记录（共 ${count} 条），可随时提炼为完整正文`);
       setCreating(false);
       setEditing(false);
       setSection('reports');
@@ -825,7 +848,7 @@ function Panel(props) {
     } finally {
       setSummaryBusy(false);
     }
-  }, [sessionId, period, summaryBusy, compileBusy, papi, refresh, openDetail]);
+  }, [sessionId, selectedTarget, createPeriod, entryDate, summaryBusy, compileBusy, papi, refresh, openDetail]);
 
   const compileReport = useCallback(async (id) => {
     if (!id || compileBusy || summaryBusy || reportView.current?.changedBody) return;
@@ -863,15 +886,21 @@ function Panel(props) {
   const addManualFragment = useCallback(async (targetPeriod, summary) => {
     setBusy(true); setError(''); setSummaryNote('');
     try {
+      const targetId = reportView.current?.id;
+      const target = detail?.status === 'draft' && targetId === detail.id ? detail : null;
       const result = await papi('/reports/summaries/', {
         method: 'POST',
-        body: JSON.stringify({ period: targetPeriod, summary }),
+        body: JSON.stringify({
+          period: targetPeriod,
+          summary,
+          ...(target ? { reportId: target.id, entryDate: target.entry_date } : { entryDate: localDateKey() }),
+        }),
       });
       const count = result.report?.summary_records?.length ?? 1;
-      setSummaryNote(`已补记到 ${result.report?.period_label || targetPeriod} 本周汇总（共 ${count} 条）`);
+      setSummaryNote(`已补记到 ${result.report?.entry_date || result.report?.period_label || targetPeriod} 的进展记录（共 ${count} 条）`);
       const visibleReports = await refresh();
-      const targetId = refreshedReport(result.report, visibleReports || [])?.id ?? result.report?.id;
-      if (targetId) await openDetail(targetId, undefined, { tab: 'fragments' });
+      const targetReportId = refreshedReport(result.report, visibleReports || [])?.id ?? result.report?.id;
+      if (targetReportId) await openDetail(targetReportId, undefined, { tab: 'fragments' });
       return true;
     } catch (e) {
       setError(String(e.message || e));
@@ -879,13 +908,13 @@ function Panel(props) {
     } finally {
       setBusy(false);
     }
-  }, [papi, refresh, openDetail]);
+  }, [papi, refresh, openDetail, detail]);
 
   const removeFragment = useCallback(async (reportId, recordId) => {
     await run(async () => {
       const updated = await papi(`/reports/${reportId}/summaries/${encodeURIComponent(recordId)}/`, { method: 'DELETE' });
       setDetail(updated);
-      setSummaryNote('已从本周汇总中删除该条片段');
+      setSummaryNote('已从该进展记录中删除该条片段');
     });
   }, [papi, run]);
 
@@ -956,7 +985,11 @@ function Panel(props) {
   }
 
   const createReport = () => run(async () => {
-    const created = await papi('/reports/', { method: 'POST', body: JSON.stringify({ period, content }) });
+    if (!createPeriod) return;
+    const created = await papi('/reports/', {
+      method: 'POST',
+      body: JSON.stringify({ period: createPeriod, entry_date: entryDate, content }),
+    });
     setContent('');
     setCreating(false);
     setEditing(false);
@@ -1083,9 +1116,11 @@ function Panel(props) {
           h(UpdateNotice, { api }),
           h(ConnectionBadge, { api: papi }),
           sessionId && h('button', {
-            type: 'button', className: 'aecpt-wb-btn', disabled: summaryBusy || compileBusy || busy || !period || changedBody,
+            type: 'button', className: 'aecpt-wb-btn', disabled: summaryBusy || compileBusy || busy || !(selectedTarget?.period || createPeriod) || changedBody,
             onClick: summarize, title: changedBody
-              ? '请先保存当前草稿修改' : `从当前对话提取进展片段并归入 ${period} 本周汇总`,
+              ? '请先保存当前草稿修改' : (selectedTarget
+                ? `从当前对话提取进展片段并归入 ${reportTitle(selectedTarget)}`
+                : `从当前对话提取进展片段并归入 ${entryDate} 当天的进展记录`),
           }, summaryBusy ? '正在提取…' : '记入本周汇总'),
           h('button', { type: 'button', className: 'aecpt-wb-icon-btn', 'aria-label': '设置', title: '设置', onClick: () => setSettingsOpen(true) }, h(SettingsIcon)))),
       h(LibraryNotice, { api, t: libraryText }),
@@ -1106,7 +1141,7 @@ function Panel(props) {
           key: status.bindingId || 'overview',
           api: papi, active: panelActive, loading: !reportsLoaded, status, reports, academicPeriods,
           onOpenReport: openReport,
-          onStartWeek: () => openCreateForm(academicPeriods?.current?.period || academicPeriods?.weeks?.[0]?.period || period),
+          onStartWeek: () => openCreateForm(),
           onSection: goSection,
         })),
       h('div', { id: 'aecpt-panel-feeds', role: 'tabpanel', 'aria-labelledby': 'aecpt-tab-feeds', hidden: section !== 'feeds' },
@@ -1148,18 +1183,15 @@ function Panel(props) {
             h('div', { className: 'aecpt-wb-section-head' },
               h('h2', null, '手动新建进展草稿'),
               h('div', { className: 'aecpt-wb-toolbar' },
-                academicPeriods?.weeks?.length
-                  ? h('select', {
-                    className: 'aecpt-wb-input', style: { width: 190 }, 'aria-label': '选择教学周',
-                    value: period, onChange: e => setPeriod(e.target.value),
-                  },
-                    !period && h('option', { value: '', disabled: true }, '选择教学周…'),
-                    academicPeriods.weeks.map(week => h('option', { key: week.period, value: week.period }, week.label)))
-                  : h('input', {
-                    className: 'aecpt-wb-input', style: { width: 160 }, 'aria-label': '教学周',
-                    placeholder: '教学周，如 26FA13W', value: period, onChange: e => setPeriod(e.target.value),
-                  }),
-                h('button', { type: 'button', className: 'aecpt-wb-btn', disabled: busy || summaryBusy || !period, onClick: createReport },
+                h('label', { className: 'aecpt-wb-inline-field' },
+                  h('span', { className: 'aecpt-wb-muted' }, '进展日期'),
+                  h('input', {
+                    type: 'date', className: 'aecpt-wb-input', style: { width: 160 },
+                    'aria-label': '进展日期', value: entryDate, disabled: busy || summaryBusy,
+                    onChange: e => setEntryDate(e.target.value),
+                  })),
+                h('span', { className: 'aecpt-wb-muted', role: 'status' }, '归属教学周：' + (createPeriod || '无法自动归属，请检查日期或联网后重试')),
+                h('button', { type: 'button', className: 'aecpt-wb-btn', disabled: busy || summaryBusy || !createPeriod, onClick: createReport },
                   '保存草稿' + (offline ? '（离线）' : '')),
                 h('button', { type: 'button', className: 'aecpt-wb-btn-ghost', disabled: busy, onClick: () => setCreating(false) }, '取消'))),
             h(ReportEditor, {
@@ -1179,21 +1211,40 @@ function Panel(props) {
               h('div', { className: 'aecpt-wb-report-nav-head' },
                 h('h2', null, '我的进展'),
                 h('span', { className: 'aecpt-wb-badge' }, reports.length)),
-              h('ol', { className: 'aecpt-wb-report-list' }, reports.map(r => h('li', { key: String(r.id) },
-                h('button', {
-                  type: 'button', className: 'aecpt-wb-report-row',
-                  'aria-current': detail?.id === r.id ? 'true' : undefined,
-                  onClick: () => selectReport(r.id),
+              h('div', { className: 'aecpt-wb-report-groups' }, reportNavigationGroups(reports).map(group =>
+                h('details', {
+                  key: group.period, className: 'aecpt-wb-report-group',
+                  open: !collapsedPeriods.has(group.period),
+                  onToggle: event => {
+                    const open = event.currentTarget.open;
+                    setCollapsedPeriods(previous => {
+                      const next = new Set(previous);
+                      if (open) next.delete(group.period);
+                      else next.add(group.period);
+                      return next;
+                    });
+                  },
                 },
-                  h('span', { className: 'aecpt-wb-report-main' },
-                    h('strong', null, periodLabel(r)),
-                    r.feedback_count > 0 && h('span', { className: 'aecpt-wb-muted' }, `反馈 ${r.feedback_count}`)),
-                  h('span', { className: 'aecpt-wb-report-meta' },
-                    h('span', { className: 'aecpt-wb-chip', 'data-tone': REPORT_TONE[r.status] || '' },
-                      r.status_display),
-                    r.summary_count > 0 && h('span', { className: 'aecpt-wb-muted' },
-                      `汇总 ${r.summary_count} 条` + (r.status === 'draft' && r.has_content === false ? ' · 待提炼' : '')),
-                    r.project && h('span', { className: 'aecpt-wb-muted' }, r.project.name || r.project))))))),
+                  h('summary', { className: 'aecpt-wb-report-group-head' },
+                    h('strong', null, group.label),
+                    h('span', { className: 'aecpt-wb-muted' }, `${group.entries.length} 份记录`)),
+                  h('ol', { className: 'aecpt-wb-report-list' }, group.entries.map(r =>
+                    h('li', { key: String(r.id) },
+                      h('button', {
+                        type: 'button', className: 'aecpt-wb-report-row',
+                        'aria-current': detail?.id === r.id ? 'true' : undefined,
+                        'aria-label': `${reportTitle(r)}，${r.status_display}`,
+                        onClick: () => selectReport(r.id),
+                      },
+                        h('span', { className: 'aecpt-wb-report-main' },
+                          h('strong', null, entryDateLabel(r)),
+                          r.feedback_count > 0 && h('span', { className: 'aecpt-wb-muted' }, `反馈 ${r.feedback_count}`)),
+                        h('span', { className: 'aecpt-wb-report-meta' },
+                          h('span', { className: 'aecpt-wb-chip', 'data-tone': REPORT_TONE[r.status] || '' },
+                            r.status_display),
+                          r.summary_count > 0 && h('span', { className: 'aecpt-wb-muted' },
+                            `汇总 ${r.summary_count} 条` + (r.status === 'draft' && r.has_content === false ? ' · 待提炼' : '')),
+                          r.project && h('span', { className: 'aecpt-wb-muted' }, r.project.name || r.project)))))))))),
 
             h('article', { className: 'aecpt-wb-card aecpt-wb-report-reader', 'aria-label': '进展正文' },
               !detail
@@ -1201,7 +1252,7 @@ function Panel(props) {
                 : h(React.Fragment, null,
                   h('div', { className: 'aecpt-wb-section-head' },
                     h('div', { style: { minWidth: 0 } },
-                      h('strong', { style: { fontSize: 16 } }, periodLabel(detail)),
+                      h('strong', { style: { fontSize: 16 } }, reportTitle(detail)),
                       h('span', { className: 'aecpt-wb-muted', style: { marginLeft: 8 } },
                         authorName(detail.author) + ' · #' + detail.id + ' · rev' + detail.revision),
                       detail.project && h('p', { className: 'aecpt-wb-muted', style: { marginTop: 2 } }, '项目：' + (detail.project.name || detail.project))),
@@ -1210,7 +1261,7 @@ function Panel(props) {
                         detail.status_display),
                       ownDraft && !editing && fragmentCount > 0 && h('button', {
                         type: 'button', className: 'aecpt-wb-btn-ghost', disabled: busy || summaryBusy || compileBusy,
-                        title: hasReportBody ? '将已有周报正文与本周所有碎片融合更新' : '一键调用模型将本周所有碎片提炼为完整周报',
+                        title: hasReportBody ? '将当前进展正文与本记录所有过程片段融合更新' : '一键调用模型将本记录所有过程片段提炼为完整正文',
                         onClick: () => compileReport(detail.id),
                       }, compileBusy ? '正在提炼…' : (hasReportBody ? 'AI 融合更新' : 'AI 提炼周报')),
                       ownDraft && !editing && h('button', {
@@ -1229,13 +1280,13 @@ function Panel(props) {
                       'aria-pressed': reportTab === 'report',
                       disabled: editing,
                       onClick: () => setReportTab('report'),
-                    }, '完整周报', ownDraft && detail.uncompiled_count > 0 && h('span', { className: 'aecpt-wb-badge', title: '有新片段尚未融入周报' }, `+${detail.uncompiled_count}`)),
+                    }, '进展正文', ownDraft && detail.uncompiled_count > 0 && h('span', { className: 'aecpt-wb-badge', title: '有新片段尚未融入正文' }, `+${detail.uncompiled_count}`)),
                     h('button', {
                       type: 'button',
                       'aria-pressed': reportTab === 'fragments',
                       disabled: editing,
                       onClick: () => setReportTab('fragments'),
-                    }, `本周汇总 (${fragmentCount})`)),
+                    }, `过程汇总 (${fragmentCount})`)),
 
                   ownDraft && !editing && submitHint
                     && h('p', { className: 'aecpt-wb-muted', role: 'status', style: { marginBottom: 8 } }, submitHint),
@@ -1267,7 +1318,7 @@ function Panel(props) {
                             onClick: () => undoCompile(detail.id),
                           }, '撤销本次提炼')),
                         ownDraft && hasReportBody && detail.uncompiled_count > 0 && h('div', { className: 'aecpt-wb-notice', style: { marginBottom: 10 } },
-                          h('span', null, `「本周汇总」新增了 ${detail.uncompiled_count} 条过程片段，尚未融入当前周报`),
+                          h('span', null, `「过程汇总」新增了 ${detail.uncompiled_count} 条过程片段，尚未融入当前进展正文`),
                           h('button', {
                             type: 'button', className: 'aecpt-wb-btn', disabled: busy || summaryBusy || compileBusy,
                             onClick: () => compileReport(detail.id),
@@ -1275,17 +1326,17 @@ function Panel(props) {
                         !hasReportBody && ownDraft
                           ? h('div', { className: 'aecpt-wb-empty' },
                             h('p', null, fragmentCount > 0
-                              ? `本周已汇总 ${fragmentCount} 条零碎过程记录，尚未提炼为完整周报。`
-                              : '本周完整周报尚为空白。'),
+                              ? `本记录已汇总 ${fragmentCount} 条零碎过程记录，尚未提炼为进展正文。`
+                              : '本进展记录正文尚为空白。'),
                             h('div', { className: 'aecpt-wb-toolbar' },
                               fragmentCount > 0 && h('button', {
                                 type: 'button', className: 'aecpt-wb-btn', disabled: busy || summaryBusy || compileBusy,
                                 onClick: () => compileReport(detail.id),
-                              }, compileBusy ? '正在提炼…' : '一键 AI 提炼完整周报'),
+                              }, compileBusy ? '正在提炼…' : '一键 AI 提炼进展正文'),
                               fragmentCount > 0 && h('button', {
                                 type: 'button', className: 'aecpt-wb-btn-ghost', disabled: busy || compileBusy,
                                 onClick: () => setReportTab('fragments'),
-                              }, `查看本周汇总 (${fragmentCount})`),
+                              }, `查看过程汇总 (${fragmentCount})`),
                               h('button', {
                                 type: 'button', className: 'aecpt-wb-btn-ghost', disabled: busy || compileBusy,
                                 onClick: () => { setEditContent(''); setEditing(true); },

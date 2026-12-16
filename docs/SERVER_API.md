@@ -38,17 +38,19 @@
 | `GET /api/v1/academic-periods/` | 返回当前教学周 `current` 与学期周列表 `weeks`（编码如 `26FA13W`） |
 | `GET /api/v1/projects/` | 返回当前学生参与的可见项目列表（含 `id`、`name`、`kind`、`status`、`members` 等） |
 
-### 2.3 科研进展 / 周报（含过程碎片 `summary_records`）
+### 2.3 按日期的科研进展（教学周分组，含过程碎片 `summary_records`）
 
-**学生插件采用本机草稿模型**：新建、编辑、手动补记、AI 总结、提炼/融合/撤销全部只写本机 `~/.aecpt/dsh/<accountKey>.json`，不同步草稿到服务器；服务器只接收一次性的正式提交，并回传已提交副本。旧缓存中的 `localContent`/`payload.content` 在迁移时原样保留。
+**学生插件采用本机草稿模型**：一条进展由具体 `entry_date` 标识，`period` 仅表示所属教学周；同一教学周允许多份记录。新建、编辑、手动补记、AI 总结、提炼/融合/撤销全部只写本机 `~/.aecpt/dsh/<accountKey>.json`，不同步草稿到服务器；服务器只接收一次性的正式提交，并回传已提交副本。旧缓存中的 `localContent`/`payload.content` 在迁移时原样保留。
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `POST /api/v1/reports/submit/` | **正式提交（唯一上传入口）**：`{ period, project, content, summary_records }` 一次原子提交；首次成功返回 `201` 与完整详情，重复提交同一快照返回 `200`，同教学周已有不同内容返回 `409 report_submission_conflict` 并附 `snapshot`。客户端校验回传详情与提交快照一致后才用服务器副本替换本机草稿；未确认（含断网）一律保留草稿可重试；收到 409 时缓存 `snapshot` 并自动刷新列表（服务器已提交版本与本机草稿同时可见，草稿不被覆盖），提示学生核对后取舍。**无旧版 `POST /reports/` + `PATCH` + `{pk}/submit/` 回退链** |
-| `POST /api/v1/reports/sync/` | 已提交副本差量同步：请求 `{ mode: 'published_only', reports: [{ id, content_hash, revision, dirty: false, base_revision }] }`，只携带已提交副本清单；响应 `tasks` 含 `pull`（拉取/更新已提交详情）、`noop`（本地副本已是最新）与 `delete`（失去可见性时移除本地副本），永不触碰本机草稿。缺少 `mode: 'published_only'` 的旧式同步返回 `410 report_client_upgrade_required` |
-| `GET /api/v1/reports/` | 列出本人进展（可选 `?project=<id>&limit=&offset=`，响应头带 `X-Total-Count`）；学生插件面板不再直接调用，列表来自本机存储 + `published_only` 同步 |
+| `POST /api/v1/reports/submit/` | **正式提交（唯一上传入口）**：`{ entry_date: "YYYY-MM-DD", client_id: "local-…", period, project, content, summary_records }` 一次原子提交。服务端按 `entry_date` 自动计算 `period`，忽略请求中不一致的 `period`；`entry_date` 与 `client_id` 必须成对提供，`client_id` 为 ≤64 位 ASCII 字母数字或 `. _ : -` 且首字符为字母/数字。同一 `author + client_id` 的完全相同重试返回 `200`，不同内容返回 `409 report_submission_conflict` 并附 `snapshot`；不同 `client_id` 即使同一教学周/日期也可分别提交。旧客户端无这两个字段时仍按教学周唯一幂等。客户端校验回传详情与提交快照一致后才用服务器副本替换本机草稿；未确认（含断网）一律保留草稿可重试；收到 409 时缓存 `snapshot` 并自动刷新列表（服务器已提交版本与本机草稿同时可见，草稿不被覆盖），提示学生核对后取舍。新版插件不再调用旧草稿接口；服务端仅为兼容尚未升级的插件保留它们 |
+| `POST /api/v1/reports/sync/` | 已提交副本差量同步：请求 `{ mode: 'published_only', reports: [{ id, content_hash, revision, dirty: false, base_revision }] }`，只携带已提交副本清单；响应 `tasks` 含 `pull`（拉取/更新已提交详情）、`noop`（本地副本已是最新）与 `delete`（失去可见性时移除本地副本），永不触碰本机草稿，也不会拉取作者可见的旧服务器草稿。缺省 `mode` 的旧式同步仍兼容，但只有服务端生成的 `legacy-*` 记录可返回 `push`；显式错误 mode 返回 `410 report_client_upgrade_required` |
+| `GET /api/v1/reports/` | 列出本人进展，按 `period desc, entry_date desc, submitted_at desc, id desc` 排序（可选 `?project=<id>&limit=&offset=`，响应头带 `X-Total-Count`）；学生插件面板不直接调用，列表来自本机存储 + `published_only` 同步 |
 | `GET /api/v1/reports/{pk}/` | 获取进展详情（含完整 `content`、`revision`、`summary_records`、`feedback`）；供自定义客户端使用 |
-| `POST /api/v1/reports/`、`PATCH /api/v1/reports/{pk}/`、`POST /api/v1/reports/{pk}/submit/` | **已停用**：统一返回 `410 report_client_upgrade_required`（「周报草稿现保存在本地，请升级学生插件后提交完整周报」）。草稿全本机，提交只走上面的原子入口 |
+| `POST /api/v1/reports/`、`PATCH /api/v1/reports/{pk}/`、`POST /api/v1/reports/{pk}/submit/` | **旧客户端兼容接口**：保留给尚未升级的插件；服务端自动补具体日期与 `legacy-*` 标识。新版插件不使用这些接口 |
+
+进展响应包含 `entry_date`（ISO 日期）、`client_id`（稳定标识）、`period`（教学周代码）与 `period_label`（教学周展示名）。服务端迁移把旧周报补为日期版本，优先采用原提交/创建日期，否则使用该教学周周一；旧客户端之后仍按周幂等。学生端 `reportStoreVersion` 已升级到 `3`：旧本地草稿补稳定的 `local-legacy-*` 标识，并优先保留已有 `entry_date`/本地创建日期；尚未同步的旧已提交缓存可保留 `null`，不伪造日期。
 
 **`summary_records` 条目结构**（每条上限由 `/api/v1/meta/` 的 `summary_records_max` 声明，默认最多 100 条）：
 ```json
@@ -101,7 +103,7 @@
   }
 }
 ```
-常见错误码：`authentication_failed`（令牌失效/被撤销，需重新授权）、`report_submission_conflict`（教学周已提交且内容不一致，附 `snapshot`）、`report_client_upgrade_required`（旧草稿写入接口已停用，HTTP 410，需升级插件）、`paper_duplicate`（论文重复）、HTTP `429`（触发限流，应退避重试）。本机草稿编辑的并发检查由 Host 本地 `revision` 完成（`409 revision_conflict` 附最新快照），不经过服务器。
+常见错误码：`authentication_failed`（令牌失效/被撤销，需重新授权）、`report_submission_conflict`（同一进展记录已有不同提交，附 `snapshot`）、`report_client_upgrade_required`（同步接口收到显式错误 mode，HTTP 410）、`paper_duplicate`（论文重复）、HTTP `429`（触发限流，应退避重试）。本机草稿编辑的并发检查由 Host 本地 `revision` 完成（`409 revision_conflict` 附最新快照），不经过服务器。
 
 ### 2.7 插件版本标识
 
@@ -114,8 +116,8 @@
 前端面板（`src/client/client.js` 及各面板模块）通过同源 `/aecpt-api/*` 与 Host 通信，携带请求头 `X-AeCpt-Client: 1` 及（已连接时的）`X-AeCpt-Binding: <bindingId>`：
 
 - **连接与授权**：`GET /status`、`GET /connection/`、`POST /authorize/start`、`POST /authorize/poll`、`POST /authorize/complete`、`POST /authorize/confirm`、`POST /disconnect`
-- **AI 总结与周报提炼（全部本机写入）**：`GET /summary-models`、`POST /summary-model`、`GET /summarize/context?sessionId=...`、`POST /summarize`、`POST /reports/summaries/`、`DELETE /reports/:id/summaries/:recordId/`、`POST /reports/:id/compile/`、`POST /reports/:id/undo-compile/`
-- **本机草稿与已提交副本**：`GET /reports/`（默认先 `published_only` 同步再读本机；`?local=1` 纯本机）、`POST /reports/`（本机新建草稿，`local-…` id）、`GET/PATCH /reports/:id/`（本机读取/编辑，PATCH 可选 `revision` 并发检查）、`POST /reports/:id/submit/`（转发到服务端原子 `POST /api/v1/reports/submit/`）、`POST /reports/sync/`、`GET /academic-periods/`（在线刷新并缓存，离线回退缓存教学周）、`GET /export`
+- **AI 总结与进展提炼（全部本机写入）**：`GET /summary-models`、`POST /summary-model`、`GET /summarize/context?sessionId=...&reportId=...`、`POST /summarize`（`reportId` 优先；否则 `entryDate` 默认今天）、`POST /reports/summaries/`（`reportId` 优先；否则 `entryDate` 默认今天）、`DELETE /reports/:id/summaries/:recordId/`、`POST /reports/:id/compile/`、`POST /reports/:id/undo-compile/`
+- **本机草稿与已提交副本**：`GET /reports/`（默认先 `published_only` 同步再读本机；`?local=1` 纯本机）、`POST /reports/`（本机新建草稿，接收 `entry_date`/可选 `client_id`，返回 `local-…` id）、`GET/PATCH /reports/:id/`（本机读取/编辑，PATCH 可选 `revision` 并发检查）、`POST /reports/:id/submit/`（携带稳定 `entry_date`/`client_id` 转发到服务端原子入口）、`POST /reports/sync/`、`GET /academic-periods/`（在线刷新并缓存，离线仅对今天回退缓存教学周）、`GET /export`
 - **插件自更新（DSH 原生 pluginManager，无需服务器连接）**：`GET /plugin-version`（只读检查 `listVersions('dsh-aecpt')`，返回 `current/target/updateAvailable/versions`；linked/path 安装、网络失败或旧 DSH 无服务时安静返回不可更新）、`POST /plugin-update`（仅接受面板确认对话框显式提交、且经重新核验的推荐稳定版本，调用 `updateBundle`；返回 `applied`/`restart-required` 或含诊断与回滚信息的失败）
 - **本机文献订阅**：`GET /feeds/`、`POST /feeds/sources/`、`DELETE /feeds/sources/:id/`、`POST /feeds/refresh`、`POST /feeds/read`
 - **公用论文库（Host 侧解析/组装）**：`POST /library/resolve`、`POST /library/papers/`、`GET /library/papers/:id/pdf/`
@@ -125,7 +127,7 @@
 
 ## 4. 本机存储目录约定
 
-- `~/.aecpt/dsh/<accountKey>.json`：本机周报草稿（`local-…` id）、过程碎片、会话进度点、教学周缓存与已提交副本缓存（`0600`；`accountKey` 为服务器实例 + 用户 id 的哈希，旧地址键缓存自动迁移）
+- `~/.aecpt/dsh/<accountKey>.json`：本机按日期进展草稿（`local-…` id + 稳定 `client_id`）、过程碎片、会话进度点、教学周缓存与已提交副本缓存（`0600`；`accountKey` 为服务器实例 + 用户 id 的哈希，旧地址键缓存自动迁移；存储版本 `3` 保留旧记录及 id 别名）
 - `~/.aecpt/dsh/feeds-<accountKey>.json`：本机文献订阅源与已读状态（`0600`）
 - `~/.aecpt/dsh/prompts.json`：可选自定义 AI 提示词覆写文件
 - `~/.aecpt/library/<accountKey>/`：通过 `aecpt_library` 工具下载的本地 PDF

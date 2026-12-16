@@ -15,6 +15,7 @@ syncBuiltinESMExports();
 const {
   syncNow, loadStore, saveStore, createDraft, editDraft, submitReport,
   exportMarkdown, listPayloads, findReport, reportDetail, contentHash,
+  saveReportSummary, addManualSummary,
 } = await import('../src/host/store.js');
 mockHome.mock.restore();
 syncBuiltinESMExports();
@@ -31,7 +32,8 @@ const binding = () => ({
 function payload(overrides = {}) {
   return {
     id: 1, author: { id: 9, username: 'demo_student_a', full_name: '李本科' },
-    period: '26FA12W', project: null, status: 'submitted', status_display: '已提交',
+    period: '26FA12W', entry_date: '2026-11-20', client_id: null,
+    project: null, status: 'submitted', status_display: '已提交',
     revision: 2, submitted_at: '2026-11-21T00:00:00Z', created_at: '2026-11-20T00:00:00Z',
     updated_at: '2026-11-21T00:00:00Z', feedback_count: 0,
     content: 'base content', summary_records: [], feedback: [], ...overrides,
@@ -144,15 +146,25 @@ test('drafts are created and edited fully offline; no server call is made', asyn
   assert.ok(findReport(store, created.payload.id));
 });
 
-test('create refuses a duplicate teaching week and edit refuses submitted reports', async () => {
+test('create allows multiple dated drafts in one teaching week and edit still refuses submitted reports', async () => {
   resetStore();
   routes['POST /api/v1/reports/sync/'] = () => ({
     body: { tasks: [{ action: 'pull', report: payload({ period: '26FA12W' }) }] },
   });
   await syncNow(binding());
-  const dup = await createDraft(binding(), { period: '26FA12W', content: 'x' });
-  assert.equal(dup.status, 409);
-  assert.equal(dup.payload.error.code, 'period_exists');
+  const second = await createDraft(binding(), {
+    period: '26FA12W', content: 'x', entry_date: '2026-11-21', client_id: 'retry-second',
+  });
+  assert.equal(second.status, 201);
+  assert.equal(second.payload.entry_date, '2026-11-21');
+  assert.equal(second.payload.client_id, 'retry-second');
+  const sameDay = await createDraft(binding(), {
+    period: '26FA12W', content: 'same day second record', entry_date: '2026-11-21',
+  });
+  assert.equal(sameDay.status, 201);
+  assert.notEqual(sameDay.payload.id, second.payload.id);
+  assert.notEqual(sameDay.payload.client_id, second.payload.client_id);
+  assert.equal(listPayloads(loadStore(binding())).filter(item => item.period === '26FA12W').length, 3);
   const locked = await editDraft(binding(), 1, '改已提交的周报');
   assert.equal(locked.status, 400);
   assert.equal(locked.payload.error.code, 'not_draft');
@@ -160,7 +172,10 @@ test('create refuses a duplicate teaching week and edit refuses submitted report
 
 test('submit posts one atomic snapshot, confirms the full detail and remaps the local id', async () => {
   resetStore();
-  const created = await createDraft(binding(), { period: '26FA16W', content: '## 终稿\n- 完成实验', project: 7 });
+  const created = await createDraft(binding(), {
+    period: '26FA16W', content: '## 终稿\n- 完成实验', project: 7,
+    entry_date: '2026-11-24', client_id: 'submit-retry-1',
+  });
   const localId = created.payload.id;
   const record = {
     id: 'rec-1', session_id: 'manual', from_seq: 0, to_seq: 0,
@@ -176,7 +191,8 @@ test('submit posts one atomic snapshot, confirms the full detail and remaps the 
     return {
       status: 201,
       body: payload({
-        id: 77, period: '26FA16W', project: { id: 7, name: '美学评分' },
+        id: 77, period: '26FA16W', entry_date: body.entry_date, client_id: body.client_id,
+        project: { id: 7, name: '美学评分' },
         content: body.content, summary_records: body.summary_records, revision: 1,
       }),
     };
@@ -184,7 +200,8 @@ test('submit posts one atomic snapshot, confirms the full detail and remaps the 
   const submitted = await submitReport(binding(), localId);
   assert.equal(submitted.status, 201);
   assert.deepEqual(submitBody, {
-    period: '26FA16W', project: 7, content: '## 终稿\n- 完成实验', summary_records: [record],
+    period: '26FA16W', entry_date: '2026-11-24', client_id: 'submit-retry-1',
+    project: 7, content: '## 终稿\n- 完成实验', summary_records: [record],
   });
   assert.equal(submitted.payload.id, 77);
   assert.equal(submitted.payload.status, 'submitted');
@@ -235,7 +252,10 @@ test('submit keeps the draft on a lost response, caches a 409 snapshot and rejec
   // A reply that does not echo the submitted body is not trusted.
   const other = await createDraft(binding(), { period: '26FA18W', content: '另一周正文' });
   routes['POST /api/v1/reports/submit/'] = () => ({
-    status: 201, body: payload({ id: 99, period: '26FA18W', content: '被篡改的正文' }),
+    status: 201, body: payload({
+      id: 99, period: '26FA18W', entry_date: other.payload.entry_date,
+      client_id: other.payload.client_id, content: '被篡改的正文',
+    }),
   });
   const unconfirmed = await submitReport(binding(), other.payload.id);
   assert.equal(unconfirmed.status, 502);
@@ -275,22 +295,142 @@ test('legacy store migrates: localContent and fragments survive, old ids keep re
         localContent: 'LOCAL EDIT', localSummaryRecords: [legacyRecord],
         payload: payload({ id: 1, status: 'draft', status_display: '草稿', content: 'SERVER STALE', revision: 1, submitted_at: null }),
       },
-      2: { payload: payload({ id: 2, period: '26FA11W' }) },
+      2: { payload: payload({ id: 2, period: '26FA11W', entry_date: null, client_id: null }) },
     },
   };
   saveStore(oldStore);
   const store = loadStore(identity);
-  assert.equal(store.reportStoreVersion, 2);
+  assert.equal(store.reportStoreVersion, 3);
   assert.equal(store.pending, undefined);
   const draft = store.reports['local-legacy-1'];
   assert.ok(draft, 'dirty draft migrated under a local id');
   assert.equal(draft.payload.content, 'LOCAL EDIT');
+  assert.equal(draft.payload.entry_date, '2026-11-20');
+  assert.match(draft.payload.client_id, /^local-legacy-/);
   assert.equal(draft.payload.status, 'draft');
   assert.deepEqual(draft.payload.summary_records, [legacyRecord]);
   assert.deepEqual(draft.payload.project, { id: 7 });
   assert.deepEqual(draft.previousIds, ['1', 'local-old-1']);
   assert.equal(findReport(store, '1').payload.content, 'LOCAL EDIT');
   assert.equal(store.reports['2'].payload.status, 'submitted');
+  assert.equal(store.reports['2'].payload.entry_date, null);
+  assert.equal(store.reports['2'].payload.client_id, null);
+});
+
+test('a v2 dated draft keeps its id and client_id during migration', async () => {
+  const identity = binding();
+  const store = loadStore(identity);
+  store.reportStoreVersion = 2;
+  store.reports = {
+    'local-v2': {
+      payload: payload({
+        id: 'local-v2', status: 'draft', submitted_at: null,
+        entry_date: '2026-11-25', client_id: 'existing-client-id', content: 'v2 draft',
+      }),
+      previousIds: ['old-numeric-alias'],
+    },
+  };
+  saveStore(store);
+  const migrated = loadStore(identity);
+  assert.equal(migrated.reportStoreVersion, 3);
+  assert.equal(migrated.reports['local-v2'].payload.id, 'local-v2');
+  assert.equal(migrated.reports['local-v2'].payload.entry_date, '2026-11-25');
+  assert.equal(migrated.reports['local-v2'].payload.client_id, 'existing-client-id');
+  assert.equal(migrated.reports['local-v2'].payload.content, 'v2 draft');
+  assert.equal(findReport(migrated, 'old-numeric-alias').payload.id, 'local-v2');
+});
+
+test('summaries prefer the selected draft, otherwise only the latest same-day draft', async () => {
+  resetStore();
+  const selected = (await createDraft(binding(), {
+    period: '26FA13W', content: 'selected', entry_date: '2026-12-15',
+  })).payload;
+  const olderSameDay = (await createDraft(binding(), {
+    period: '26FA13W', content: 'same day older', entry_date: '2026-12-16',
+  })).payload;
+  const latestSameDay = (await createDraft(binding(), {
+    period: '26FA13W', content: 'same day latest', entry_date: '2026-12-16',
+  })).payload;
+  const yesterday = (await createDraft(binding(), {
+    period: '26FA13W', content: 'other day', entry_date: '2026-12-17',
+  })).payload;
+  const record = (id, summary) => ({
+    id, session_id: 'manual', from_seq: 0, to_seq: 0,
+    created_at: '2026-12-16T02:00:00Z', provider: 'manual', model: 'manual', summary,
+  });
+  const explicit = await saveReportSummary(binding(), {
+    period: '26FA13W', entryDate: '2026-12-16', reportId: selected.id,
+    record: record('r-selected', 'selected only'), checkpoint: null, toTurn: 0,
+  });
+  assert.equal(explicit.status, 200);
+  assert.equal(explicit.payload.report.id, selected.id);
+  let store = loadStore(binding());
+  assert.deepEqual(store.reports[selected.id].payload.summary_records.map(r => r.id), ['r-selected']);
+  assert.deepEqual(store.reports[latestSameDay.id].payload.summary_records, []);
+
+  const automatic = await addManualSummary(binding(), {
+    period: '26FA13W', entryDate: '2026-12-16', summary: 'today latest only',
+  });
+  assert.equal(automatic.status, 200);
+  assert.equal(automatic.payload.report.id, latestSameDay.id);
+  store = loadStore(binding());
+  assert.deepEqual(store.reports[selected.id].payload.summary_records.map(r => r.id), ['r-selected']);
+  assert.deepEqual(store.reports[olderSameDay.id].payload.summary_records, []);
+  assert.deepEqual(store.reports[yesterday.id].payload.summary_records, []);
+  assert.deepEqual(store.reports[latestSameDay.id].payload.summary_records.map(r => r.id), [automatic.payload.record.id]);
+
+  const created = await addManualSummary(binding(), {
+    period: '26FA13W', entryDate: '2026-12-18', summary: 'new same-day record',
+  });
+  assert.equal(created.status, 200);
+  assert.notEqual(created.payload.report.id, latestSameDay.id);
+  assert.equal(created.payload.report.entry_date, '2026-12-18');
+  const selectedAgain = await addManualSummary(binding(), {
+    period: '26FA13W', entryDate: '2026-12-15', reportId: selected.id, summary: 'another',
+  });
+  assert.equal(selectedAgain.status, 200);
+  assert.equal(selectedAgain.payload.report.id, selected.id);
+});
+
+test('submit retries use the persisted client_id and never treat the week as unique', async () => {
+  resetStore();
+  const first = (await createDraft(binding(), {
+    period: '26FA13W', content: 'first', entry_date: '2026-12-15',
+  })).payload;
+  const second = (await createDraft(binding(), {
+    period: '26FA13W', content: 'second', entry_date: '2026-12-16', client_id: 'second-client',
+  })).payload;
+  const seen = new Map();
+  routes['POST /api/v1/reports/submit/'] = body => {
+    const previous = seen.get(body.client_id);
+    if (previous) {
+      if (JSON.stringify(previous) !== JSON.stringify(body)) {
+        return { status: 409, body: { error: { code: 'report_submission_conflict', detail: '该进展记录已有不同提交' } } };
+      }
+      return { body: { ...previous, id: previous.id + 1, revision: 2 } };
+    }
+    seen.set(body.client_id, body);
+    return { status: 201, body: payload({ ...body, id: 300 + seen.size }) };
+  };
+  const firstResult = await submitReport(binding(), first.id);
+  const secondResult = await submitReport(binding(), second.id);
+  assert.equal(firstResult.status, 201);
+  assert.equal(secondResult.status, 201);
+  assert.notEqual(firstResult.payload.id, secondResult.payload.id);
+  assert.equal(seen.has(first.client_id), true);
+  assert.equal(seen.has('second-client'), true);
+  assert.equal(listPayloads(loadStore(binding())).filter(item => item.period === '26FA13W').length, 2);
+
+  const retryDraft = (await createDraft(binding(), {
+    period: '26FA13W', content: 'retry', entry_date: '2026-12-17', client_id: 'lost-retry-client',
+  })).payload;
+  routes['POST /api/v1/reports/submit/'] = body => {
+    seen.set(body.client_id, body);
+    return { status: 201, body: payload({ ...body, id: 399 }) };
+  };
+  const retry = await submitReport(binding(), retryDraft.id);
+  assert.equal(retry.status, 201);
+  assert.equal(retry.payload.client_id, 'lost-retry-client');
 });
 
 test('reading response stays in the local body until submit, with revision protection and no extra records', async () => {
@@ -315,7 +455,10 @@ test('reading response stays in the local body until submit, with revision prote
   };
   const result = await submitReport(binding(), draft.id);
   assert.equal(result.status, 201);
-  assert.deepEqual(submitted, { period: '26FA13W', project: null, content: body, summary_records: [] });
+  assert.deepEqual(submitted, {
+    period: '26FA13W', entry_date: draft.entry_date, client_id: draft.client_id,
+    project: null, content: body, summary_records: [],
+  });
   assert.match(body, /^原稿\n\n### 阅读小结/);
   assert.equal(readingStatus(source, item, listPayloads(loadStore(binding())))[0].summary, '只分享对照结果。');
 });

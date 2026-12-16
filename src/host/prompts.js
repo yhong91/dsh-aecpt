@@ -110,8 +110,8 @@ export function formatReferenceFragments(references, currentSessionId, maxChars 
   return blocks.join('\n\n---\n\n')
 }
 
-export function buildFragmentPrompt({ period, range, sessionId, firstTime, lastTime, references, bounded }) {
-  const header = [`归属教学周：${period}`, `提取范围：${range}`]
+export function buildFragmentPrompt({ period, entryDate, range, sessionId, firstTime, lastTime, references, bounded }) {
+  const header = [`进展记录日期：${entryDate || '未指定'}`, `归属教学周：${period}`, `提取范围：${range}`]
   if (firstTime !== null && lastTime !== null) {
     const startDate = fmtUtc8Date(firstTime)
     const endDate = fmtUtc8Date(lastTime)
@@ -168,7 +168,7 @@ function recordTimeSpan(records) {
   return { startDate, endDate, spanDays }
 }
 
-export function buildCompilePrompt({ period, existingContent, records, compiledIds }) {
+export function buildCompilePrompt({ period, entryDate, existingContent, records, compiledIds }) {
   const ordered = [...records].sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')))
   const compiledSet = new Set(Array.isArray(compiledIds) ? compiledIds : [])
   const formatItem = (rec, index) => {
@@ -177,7 +177,7 @@ export function buildCompilePrompt({ period, existingContent, records, compiledI
     return `[片段 ${index + 1} · ${kind}${time ? ` · ${time}` : ''}]\n${rec.summary}`
   }
 
-  const header = [`教学周：${period}`]
+  const header = [`进展记录日期：${entryDate || '未指定'}`, `归属教学周：${period}`]
   const span = recordTimeSpan(ordered)
   if (span && span.spanDays > 7) {
     header.push(`记录时间跨度：${span.startDate} 至 ${span.endDate}（共 ${span.spanDays} 天，超过一周：请按阶段与主题整合，在关键里程碑括注 [MM-DD]，并以最新结论覆盖早期试错）`)
