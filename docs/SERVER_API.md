@@ -107,7 +107,7 @@
 
 ### 2.7 插件版本标识
 
-所有携带 Bearer 令牌的服务端请求（含 `sync/`、`submit/`、`me/`、计划与论文库直通）都附带请求头 `X-Aecpt-Student-Plugin-Version: <package.json version>`，供服务端统计与兼容性提示；授权前的公开接口（PKCE 会话、`oauth/token/`）不带。
+所有携带 Bearer 令牌的服务端请求（含 `sync/`、`submit/`、`me/`、计划与论文库直通）都附带请求头 `X-Aecpt-Student-Plugin-Version: <package.json version>` 与 `X-Aecpt-Student-DSH-Version: <running DSH release version>`，供服务端记录并展示在导师端「学生状态」；DSH 版本取 Host 启动图 `clientModules.graph().release.version`（Desktop 回退 `DSH_CLIENT_VERSION`），无法取得或不是合法 semver 时不发送该头。授权前的公开接口（PKCE 会话、`oauth/token/`）不带。
 
 ---
 

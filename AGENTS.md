@@ -1,5 +1,15 @@
 # dsh-aecpt
 
+**2026-12-17, v0.3.2, released on GitHub and npm.** The Host reports both the
+installed plugin version and the running DSH release version to the AeCpt
+server on every token-authenticated request. The DSH version comes from the
+Host web boot graph (`clientModules.graph().release.version`), falling back
+to Desktop's `DSH_CLIENT_VERSION`; when neither is a valid semver the DSH
+header is omitted. The server records the two versions independently and
+supervisors see both in the student status panel. Tests 100/100, build
+1368378 bytes. Real in-host desktop acceptance of the new header remains
+pending; see `../research.md` section 39.
+
 **2026-12-17, v0.3.1, released on GitHub and npm.** Progress is created by
 concrete date and multiple records fold by teaching week. The teaching week is
 only a grouping; the same day or week can hold independent records.
@@ -204,5 +214,5 @@ now, per the workspace decision).
 
 - This repository is published publicly under MIT at `https://github.com/yhong91/dsh-aecpt` and distributed on npm as `dsh-aecpt`.
 - Never hardcode any real server IP, domain, student personal information, or credentials anywhere in code, fixtures, or documentation; server URLs are resolved from the supervisor's invitation link or optional user configuration.
-- Keep `dist/client.js` and `dist/THIRD-PARTY-NOTICES.txt` reproducible via `npm run build` and verified by `npm test` (`87` unit tests) and `npm pack --dry-run`.
+- Keep `dist/client.js` and `dist/THIRD-PARTY-NOTICES.txt` reproducible via `npm run build` and verified by `npm test` (`100` unit tests) and `npm pack --dry-run`.
 - UI strings are Simplified Chinese; code, comments, and this file are English.

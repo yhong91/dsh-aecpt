@@ -72,7 +72,9 @@ import {
   deleteBindingRecords, changeBinding, previousAccount, commitBinding, commitFromTool,
   upgradeLegacyBinding,
 } from './binding.js'
-import { bearerHeaders, PLUGIN_NAME, PLUGIN_VERSION } from './server-headers.js'
+import {
+  bearerHeaders, PLUGIN_NAME, PLUGIN_VERSION, detectDshVersion, setHostVersionSource,
+} from './server-headers.js'
 import { libraryDependency } from './library-dependency.js'
 import { pluginVersionPayload, runPluginUpdate } from './plugin-update.js'
 import {
@@ -1190,6 +1192,7 @@ function renderReportValue(value) {
 }
 
 export async function apply(ctx, config) {
+  setHostVersionSource(() => detectDshVersion(ctx))
   const dependency = libraryDependency(ctx, `${PLUGIN_NAME}@${PLUGIN_VERSION}`)
   ctx.effect(() => dependency.start())
   // Same-origin API proxy for the Client panel (token stays in the Host).
